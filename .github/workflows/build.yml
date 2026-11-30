@@ -52,7 +52,15 @@ jobs:
             exit 1
           fi
           cp "$DYLIB" out/QQEx.dylib
-          ldid -S out/QQEx.dylib
+          # Theos 已在 make 阶段完成 ldid 签名；此处仅在能找到 ldid 时补签，
+          # GitHub runner 上 ldid 通常不在 PATH 中，不能把它当作硬性依赖。
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S out/QQEx.dylib
+          elif [ -x "$THEOS/bin/ldid" ]; then
+            "$THEOS/bin/ldid" -S out/QQEx.dylib
+          else
+            echo "ldid not in PATH; relying on Theos signature from make step"
+          fi
           file out/QQEx.dylib
           ls -lh out/
 
