@@ -313,6 +313,54 @@ static NSInteger QQExHookVoidSelector(NSString *selName) {
     return hooked;
 }
 
+// 只对类名包含指定关键字的类吞掉 void 方法，避免影响其它业务模块的同名 setter
+// （例如 setAdFeedModel: 在天气等模块也存在，不能全局无差别处理）。
+static NSInteger QQExHookVoidSelectorInClasses(NSString *selName, NSArray *classKeywords) {
+    SEL sel = NSSelectorFromString(selName);
+    if (!sel || classKeywords.count == 0) return 0;
+
+    unsigned int classCount = objc_getClassList(NULL, 0);
+    if (classCount == 0) return 0;
+    Class *classes = (Class *)calloc(classCount, sizeof(Class));
+    objc_getClassList(classes, classCount);
+
+    NSInteger hooked = 0;
+    for (unsigned int i = 0; i < classCount; i++) {
+        Class cls = classes[i];
+        const char *cname = class_getName(cls);
+        if (QQExIsSystemClass(cname)) continue;
+
+        BOOL matched = NO;
+        for (NSString *kw in classKeywords) {
+            if (strstr(cname, [kw UTF8String]) != NULL) { matched = YES; break; }
+        }
+        if (!matched) continue;
+
+        Method m = QQExFindOwnMethod(cls, sel);
+        if (!m) {
+            Class meta = object_getClass(cls);
+            if (meta) m = QQExFindOwnMethod(meta, sel);
+        }
+        if (!m) continue;
+
+        NSValue *key = [NSValue valueWithPointer:(void *)m];
+        if ([QQExHookedMethods containsObject:key]) continue;
+
+        char retType[32] = {0};
+        method_getReturnType(m, retType, sizeof(retType));
+        if (retType[0] != 'v') continue;
+
+        method_setImplementation(m, (IMP)QQExVoidNoOp);
+        [QQExHookedMethods addObject:key];
+        hooked++;
+        if (QQExFlag(@"VerboseLog")) {
+            QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
+        }
+    }
+    free(classes);
+    return hooked;
+}
+
 #pragma mark - Drawer (sidebar) filtering
 
 static BOOL QQExStringMatches(id obj, NSArray *keywords) {
@@ -454,7 +502,7 @@ static NSArray *QQExSettingsGroups(void) {
     NSArray *general = @[
         @{ @"key": @"RemoveSplashAds",        @"title": @"屏蔽开屏 / 启动广告" },
         @{ @"key": @"RemoveFeedAds",          @"title": @"屏蔽信息流广告" },
-        @{ @"key": @"RemoveQzoneAds",         @"title": @"屏蔽 QQ 空间广告" },
+        @{ @"key": @"RemoveQzoneAds",         @"title": @"屏蔽 QQ 空间广告（含动态流插广告）" },
         @{ @"key": @"RemoveBannerAds",        @"title": @"屏蔽横幅广告" },
         @{ @"key": @"RemovePopAds",           @"title": @"屏蔽弹窗 / 遮罩广告" },
         @{ @"key": @"RemoveUpdateTips",       @"title": @"屏蔽更新提示" },
@@ -662,18 +710,28 @@ static NSInteger QQExApplyFeatures(void) {
 
     // 2b. Qzone 空间广告（独立广告系统：好友动态/详情页/相册/照片墙）
     if (QQExFlag(@"RemoveQzoneAds")) {
-        // 广告 Feed 判定：让空间信息流不把 feed 当作广告展示
+        // 广告 Feed 判定与请求许可：让空间信息流不把 feed 当作广告展示，
+        // 并关闭“按位置插入广告”的前置判断。
         NSArray *boolSels = @[
             @"isQZFeedListNormalAdvTypeFeed",
             @"isQZFeedListNormalAdShowTypeFeed",
             @"isQZoneGDTRecommendAdFeed",
             @"isNeedReloadAdvFeed",
             @"enablePreloadADFeedPlayer",
+            @"canInsertAdWithAccessIndex:",
+            @"shouldRequestAd",
+            @"canRequestAd",
+            @"shouldRequestTianshuAd",
+            @"needRequestAdWhenOpen",
+            @"shouldShowAd",
+            @"shouldShowAdFlag",
         ];
         for (NSString *s in boolSels) total += QQExHookBoolSelector(s);
 
-        // 广告拉取请求：吞掉后不向服务端请求广告数据，从源头消除广告位
-        NSArray *voidSels = @[
+        // 广告拉取请求：吞掉后不向服务端请求广告数据，从源头消除广告位。
+        // v1.2.2 重点补充：好友动态“每 2~5 条动态一个广告”由下面这组
+        // preload-insert-ad 接口驱动，只有把请求和插入一起拦掉才彻底。
+        NSMutableArray *voidSels = [NSMutableArray arrayWithArray:@[
             @"sendQZonePreloadGetAdRequestWithQzoneInfo:busiType:success:fail:",
             @"sendQZoneDetailBottomGetAdRequestWithUnionId:isPrivateFeed:commentAndReplyCount:commentItems:success:fail:",
             @"sendQZoneDetailCommentGetAdRequestWithUnionId:isPrivateFeed:commentItems:success:fail:",
@@ -685,8 +743,41 @@ static NSInteger QQExApplyFeatures(void) {
             @"sendGroupAlbumHomePageBottomGetAdRequestWithGroupId:albumId:feedCount:success:fail:",
             @"sendGroupFeedsDetailPageBottomGetAdRequestWithGroupId:albumId:visibleCommentAndReplyCount:success:fail:",
             @"requestAdWithFeedModel:bottomAdCompletion:",
-        ];
+        ]];
+        [voidSels addObjectsFromArray:@[
+            // 动态流插广告：好友动态 / 按时间 / 已读好友 / 推荐流
+            @"sendGetQzoneRecommendAdRequest:success:fail:",
+            @"sendGetAdRequest:success:fail:",
+            @"sendGetAdRequest:reqParams:success:fail:",
+            @"sendQQCommonGetAdRequest:adCount:success:fail:",
+            @"sendQQCommonGetAdRequest:success:fail:",
+            @"sendAdGetReqWithPosition:count:isBack:",
+            @"sendAdRequestWithFeedCount:",
+            @"requestFriendByTimePreloadInsertAdWithFeedList:refreshId:completion:",
+            @"requestPreloadInsertAdWithFeedList:splitPointIndex:refreshId:",
+            @"requestReadFriendPreloadInsertAdByTimeWithFeedList:refreshId:",
+            @"requestReadFriendPreloadInsertAdWithFeedList:refreshId:",
+            @"requestRecommendPreloadInsertAdWithFeedList:refer:",
+            @"sendPreloadAdRequestWithOriginalFeeds:preloadFeeds:busiType:isSplitModeJumpout:isSplitLineJumped:publicPageRefer:publicPageIsTab:logTag:completion:",
+            @"updatePreloadAdFeedData:",
+            @"updatePreloadReadFriendAdFeedData:",
+            @"updatePreloadReadFriendByTimeAdFeedData:",
+            @"updatePreloadRecommendAdFeedData:",
+            @"parseAdFeedPosListFromResponse:",
+            @"requestAdInfoWithBlock:",
+            // 广告位数据落到 Feed / Cell 的收尾环节
+            @"addAdInfoToModel:withSTFeed:",
+            @"insertPhotoFeedAdWithIndex:adInfo:extInfoDict:requestCount:",
+            @"insertPhotoFeedAdWithIndex:adInfo:extInfoDict:requestCount:sceneType:",
+            @"handlePhotoFeedAdInsertWithIndex:adInfo:extInfoDict:requestCount:",
+            @"layout_QzoneFeedCellAdvContainerAttach:info:param:",
+        ]];
         for (NSString *s in voidSels) total += QQExHookVoidSelector(s);
+
+        // 同名 setter 只在 QZone 类上生效，防止误伤其它模块的广告模型绑定。
+        NSArray *qzClassKeywords = @[ @"QZ", @"Qzone", @"QZone" ];
+        total += QQExHookVoidSelectorInClasses(@"setAdFeedModel:", qzClassKeywords);
+        total += QQExHookVoidSelectorInClasses(@"setFirstAdFeed:", qzClassKeywords);
     }
 
     // 3. Banner ads

@@ -12,7 +12,7 @@ QQ for iOS 优化插件，供 **TrollStore / TrollFools** 注入使用。
 |---|---|---|
 | `RemoveSplashAds` | 开 | 屏蔽开屏/启动广告（GDT、热启动、后台回前台开屏） |
 | `RemoveFeedAds` | 开 | 屏蔽好友动态信息流广告 |
-| `RemoveQzoneAds` | 开 | 屏蔽 QQ 空间广告（好友动态/详情页/相册/照片墙，从拉取源头阻断 + 广告 Feed 判定） |
+| `RemoveQzoneAds` | 开 | 屏蔽 QQ 空间广告（好友动态/详情页/相册/照片墙；含动态流“每 2~5 条一个广告”的插广告请求、广告 Feed 判定与模型绑定） |
 | `RemoveBannerAds` | 开 | 屏蔽消息列表、小程序、评论区等顶部横幅广告 |
 | `RemovePopAds` | 开 | 屏蔽弹窗、遮罩、全屏广告 |
 | `RemoveUpdateTips` | 开 | 屏蔽更新提示 |
@@ -60,7 +60,15 @@ App Store 版 QQ 主二进制 DRM 加密（`cryptid = 1`），方法体无法静
 
 插件采用**运行时选择器扫描**：启动时遍历 runtime 中所有类，对已验证存在的选择器逐一替换实现，无需硬编码「类-方法」映射，对同版本内的小改动更稳健。启动完成及 2s/6s 后各重扫一次，覆盖懒加载类；全局去重集合避免重复包装同一个 Method。
 
-所有 Hook 目标选择器/类名均记录在 `tools/symbols.json`，CI 构建前由 `tools/verify_hooks.py --strict` 校验，防止源码与 IPA 符号脱节。
+所有 Hook 目标选择器/类名均记录在 `tools/symbols.json`，CI 构建前由 `tools/verify_hooks.py --strict` 校验，防止源码与 IPA 符号脱节。`setAdFeedModel:` / `setFirstAdFeed:` 这类同名 setter 只在类名含 `QZ` / `Qzone` 的对象上生效，避免误伤其它业务模块。
+
+## 更新记录
+
+- **v1.2.2**：补拦 QQ 空间好友动态流插广告接口（preload-insert-ad、推荐/按时间/已读好友流）、广告位插入与广告模型绑定，解决“每 2~5 条动态一个广告”。
+- **v1.2.1**：新增 QQ 空间广告开关，拦截详情页/相册/照片墙广告请求与广告 Feed 判定。
+- **v1.2.0**：设置页 UISwitch 面板、侧边栏全部项目独立开关、移除等级任务功能。
+- **v1.1.0**：设置入口与开关配置。
+- **v1.0.0**：首个版本。
 
 ## 配置
 

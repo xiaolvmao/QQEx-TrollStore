@@ -1,6 +1,6 @@
 Package: com.qqex.trollstore
 Name: QQEx
-Version: 1.0.0
+Version: 1.2.2
 Architecture: arm64
 Maintainer: xiaolvmao
 Description: QQ for iOS optimization tweak — ad removal, sidebar cleanup and usability fixes. For TrollStore / TrollFools injection.
