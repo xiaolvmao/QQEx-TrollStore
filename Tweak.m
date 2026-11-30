@@ -39,6 +39,36 @@ static void QQExLog(NSString *fmt, ...) {
     }
 }
 
+// 每个 selector 最多记录 2 次实际命中，便于判断哪些广告判断被调用、
+// 哪些只是装了 hook 但从未触发。不需要打开 VerboseLog 也会记录。
+static NSMutableSet *QQExLoggedHitSelectors = nil;
+static NSInteger QQExLoggedHitKinds = 0;
+static void QQExLogHit(SEL sel, BOOL isVoidHook) {
+    if (!sel) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ QQExLoggedHitSelectors = [NSMutableSet set]; });
+    NSString *key = [NSString stringWithFormat:@"%@|%@", isVoidHook ? @"v" : @"b", NSStringFromSelector(sel)];
+    @synchronized (QQExLoggedHitSelectors) {
+        if ([QQExLoggedHitSelectors containsObject:key]) return;
+        if (QQExLoggedHitKinds >= 120) return;
+        [QQExLoggedHitSelectors addObject:key];
+        QQExLoggedHitKinds++;
+    }
+    QQExLog(@"HIT %@ %@", isVoidHook ? @"void" : @"bool", NSStringFromSelector(sel));
+}
+
+// 供设置面板「导出日志」使用；限制大小避免复制出超长文本。
+static NSString *QQExLogText(void) {
+    NSData *data = [NSData dataWithContentsOfFile:QQExLogPath];
+    if (!data || data.length == 0) return @"(日志为空)";
+    const NSUInteger maxBytes = 200 * 1024;
+    if (data.length > maxBytes) {
+        data = [data subdataWithRange:NSMakeRange(data.length - maxBytes, maxBytes)];
+    }
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return text.length ? text : @"(日志无法解码)";
+}
+
 #pragma mark - Preferences
 
 static NSString *const QQExPrefsID = @"com.qqex.plist";
@@ -173,11 +203,11 @@ static NSArray *QQExActiveDrawerKeywords(void) {
 
 // On arm64 integer/pointer args all arrive in x0..x7, so treating every
 // argument as `id` is safe when we simply ignore them and return NO.
-static BOOL QQExFalse0(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
-static BOOL QQExFalse1(id self, SEL _cmd, id a1) { (void)self;(void)_cmd;(void)a1; return NO; }
-static BOOL QQExFalse2(id self, SEL _cmd, id a1, id a2) { (void)self;(void)_cmd;(void)a1;(void)a2; return NO; }
-static BOOL QQExFalse3(id self, SEL _cmd, id a1, id a2, id a3) { (void)self;(void)_cmd;(void)a1;(void)a2;(void)a3; return NO; }
-static BOOL QQExFalse4(id self, SEL _cmd, id a1, id a2, id a3, id a4) { (void)self;(void)_cmd;(void)a1;(void)a2;(void)a3;(void)a4; return NO; }
+static BOOL QQExFalse0(id self, SEL _cmd) { (void)self; QQExLogHit(_cmd, NO); return NO; }
+static BOOL QQExFalse1(id self, SEL _cmd, id a1) { (void)self;(void)a1; QQExLogHit(_cmd, NO); return NO; }
+static BOOL QQExFalse2(id self, SEL _cmd, id a1, id a2) { (void)self;(void)a1;(void)a2; QQExLogHit(_cmd, NO); return NO; }
+static BOOL QQExFalse3(id self, SEL _cmd, id a1, id a2, id a3) { (void)self;(void)a1;(void)a2;(void)a3; QQExLogHit(_cmd, NO); return NO; }
+static BOOL QQExFalse4(id self, SEL _cmd, id a1, id a2, id a3, id a4) { (void)self;(void)a1;(void)a2;(void)a3;(void)a4; QQExLogHit(_cmd, NO); return NO; }
 
 static IMP QQExFalseIMPForArgCount(unsigned int numberOfArgs) {
     unsigned int userArgs = numberOfArgs >= 2 ? numberOfArgs - 2 : 0;
@@ -192,8 +222,8 @@ static IMP QQExFalseIMPForArgCount(unsigned int numberOfArgs) {
 
 // void 无操作 IMP：用于「发广告请求」类方法，直接吞掉调用，不拉广告。
 // On arm64 ignoring all args is safe regardless of arity.
-static void QQExVoidNoOp0(id self, SEL _cmd) { (void)self; (void)_cmd; }
-static void QQExVoidNoOp(id self, SEL _cmd, ...) { (void)self; (void)_cmd; }
+static void QQExVoidNoOp0(id self, SEL _cmd) { (void)self; QQExLogHit(_cmd, YES); }
+static void QQExVoidNoOp(id self, SEL _cmd, ...) { (void)self; QQExLogHit(_cmd, YES); }
 
 #pragma mark - Class filtering
 
@@ -269,6 +299,7 @@ static NSInteger QQExHookBoolSelector(NSString *selName) {
         }
     }
 
+    QQExLog(@"hook-bool %@ => %ld", selName, (long)hooked);
     free(classes);
     return hooked;
 }
@@ -309,6 +340,7 @@ static NSInteger QQExHookVoidSelector(NSString *selName) {
             QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
         }
     }
+    QQExLog(@"hook-void %@ => %ld", selName, (long)hooked);
     free(classes);
     return hooked;
 }
@@ -357,6 +389,7 @@ static NSInteger QQExHookVoidSelectorInClasses(NSString *selName, NSArray *class
             QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
         }
     }
+    QQExLog(@"hook-void-class %@ => %ld", selName, (long)hooked);
     free(classes);
     return hooked;
 }
@@ -511,6 +544,7 @@ static NSArray *QQExSettingsGroups(void) {
         @{ @"key": @"HideGroupTopBanner",     @"title": @"隐藏群聊顶部横幅" },
         @{ @"key": @"HideVipEntries",         @"title": @"隐藏会员营销入口" },
         @{ @"key": @"HideDrawerRedDots",      @"title": @"隐藏侧边栏红点" },
+        @{ @"key": @"VerboseLog",             @"title": @"详细日志（记录每个 Hook 的类名）" },
     ];
 
     NSMutableArray *drawerRows = [NSMutableArray array];
@@ -518,9 +552,16 @@ static NSArray *QQExSettingsGroups(void) {
         [drawerRows addObject:@{ @"key": def[@"key"], @"title": def[@"title"] }];
     }
 
+    NSArray *diagnostics = @[
+        @{ @"key": @"__Action_CopyLog", @"title": @"复制调试日志到剪贴板" },
+        @{ @"key": @"__Action_SaveLog", @"title": @"保存调试日志到文件" },
+        @{ @"key": @"__Action_ClearLog", @"title": @"清空调试日志" },
+    ];
+
     return @[
         @{ @"title": @"广告与干扰", @"rows": general },
         @{ @"title": @"侧边栏项目（开启=隐藏该项）", @"rows": drawerRows },
+        @{ @"title": @"诊断 / 日志", @"rows": diagnostics },
     ];
 }
 
@@ -530,6 +571,68 @@ static NSArray *QQExSettingsFlatRows(void) {
         [rows addObjectsFromArray:group[@"rows"]];
     }
     return rows;
+}
+
+static NSDictionary *QQExSettingsRowForIndexPath(NSIndexPath *ip) {
+    NSArray *groups = QQExSettingsGroups();
+    if (!ip || ip.section < 0 || ip.section >= (NSInteger)groups.count) return nil;
+    NSInteger flat = 0;
+    for (NSInteger s = 0; s < ip.section; s++) flat += (NSInteger)[groups[s][@"rows"] count];
+    flat += ip.row;
+    NSArray *rows = QQExSettingsFlatRows();
+    return (flat >= 0 && flat < (NSInteger)rows.count) ? rows[flat] : nil;
+}
+
+static BOOL QQExIsActionKey(NSString *key) {
+    return [key hasPrefix:@"__Action_"];
+}
+
+static void QQExShowMessage(id vc, NSString *title, NSString *msg) {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [(UIViewController *)vc presentViewController:ac animated:YES completion:nil];
+}
+
+static void QQExActionCopyLog(id vc) {
+    NSString *text = QQExLogText();
+    [UIPasteboard generalPasteboard].string = text;
+    NSString *saved = nil;
+    @try {
+        NSString *dir = @"/var/mobile/Documents/QQEx";
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                     withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *dst = [dir stringByAppendingPathComponent:@"qqex_tweak.log"];
+        if ([text writeToFile:dst atomically:YES encoding:NSUTF8StringEncoding error:nil]) saved = dst;
+    } @catch (NSException *e) {
+        QQExLog(@"save log failed: %@", e);
+    }
+    QQExShowMessage(vc, @"已复制调试日志",
+                    saved ? [NSString stringWithFormat:@"已复制到剪贴板，并保存到：\n%@\n\n可直接粘贴发送。", saved]
+                          : @"已复制到剪贴板，可直接粘贴发送。");
+}
+
+static void QQExActionSaveLog(id vc) {
+    NSString *text = QQExLogText();
+    NSString *dst = @"/var/mobile/Documents/QQEx/qqex_tweak.log";
+    BOOL ok = NO;
+    @try {
+        NSString *dir = [dst stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                     withIntermediateDirectories:YES attributes:nil error:nil];
+        ok = [text writeToFile:dst atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } @catch (NSException *e) {
+        QQExLog(@"save log failed: %@", e);
+    }
+    QQExShowMessage(vc, ok ? @"日志已保存" : @"保存失败",
+                    ok ? dst : @"无法写入 /var/mobile/Documents/QQEx/");
+}
+
+static void QQExActionClearLog(id vc) {
+    [@"" writeToFile:QQExLogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    QQExLog(@"log cleared from settings panel");
+    QQExShowMessage(vc, @"已清空", @"调试日志已清空，重新开始记录。");
 }
 
 // 运行时动态创建设置面板类，避免依赖任何外部资源。
@@ -594,27 +697,40 @@ static Class QQExSettingsPanelClass(void) {
         // Cell
         class_addMethod(cls, @selector(tableView:cellForRowAtIndexPath:), imp_implementationWithBlock(^UITableViewCell *(id me, UITableView *tv, NSIndexPath *ip) {
             UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"QQExSwitchCell" forIndexPath:ip];
-            NSArray *groups = QQExSettingsGroups();
-            NSInteger flat = 0;
-            for (NSInteger s = 0; s < ip.section; s++) {
-                flat += (NSInteger)[groups[s][@"rows"] count];
-            }
-            flat += ip.row;
-            NSArray *rows = QQExSettingsFlatRows();
-            NSDictionary *row = (flat >= 0 && flat < (NSInteger)rows.count) ? rows[flat] : nil;
+            NSDictionary *row = QQExSettingsRowForIndexPath(ip);
+            NSString *key = row[@"key"];
             cell.textLabel.text = row ? row[@"title"] : @"";
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
+            if (QQExIsActionKey(key)) {
+                cell.accessoryView = nil;
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+                return cell;
+            }
+
+            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
             UISwitch *sw = (UISwitch *)cell.accessoryView;
             if (![sw isKindOfClass:[UISwitch class]]) {
                 sw = [[UISwitch alloc] init];
                 [sw addTarget:me action:NSSelectorFromString(@"qqexToggle:") forControlEvents:UIControlEventValueChanged];
                 cell.accessoryView = sw;
             }
-            sw.tag = flat;
-            [sw setOn:(row ? QQExFlag(row[@"key"]) : NO) animated:NO];
+            NSArray *rows = QQExSettingsFlatRows();
+            sw.tag = (NSInteger)[rows indexOfObject:row];
+            [sw setOn:(row ? QQExFlag(key) : NO) animated:NO];
             return cell;
         }), "@@:@:@");
+
+        // 诊断行的点击动作
+        class_addMethod(cls, @selector(tableView:didSelectRowAtIndexPath:), imp_implementationWithBlock(^(id me, UITableView *tv, NSIndexPath *ip) {
+            [tv deselectRowAtIndexPath:ip animated:YES];
+            NSDictionary *row = QQExSettingsRowForIndexPath(ip);
+            NSString *key = row[@"key"];
+            if ([key isEqualToString:@"__Action_CopyLog"]) QQExActionCopyLog(me);
+            else if ([key isEqualToString:@"__Action_SaveLog"]) QQExActionSaveLog(me);
+            else if ([key isEqualToString:@"__Action_ClearLog"]) QQExActionClearLog(me);
+        }), "v@:@:@");
 
         objc_registerClassPair(cls);
     });
