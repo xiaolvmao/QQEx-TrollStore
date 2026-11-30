@@ -153,6 +153,12 @@ static Method QQExFindOwnMethod(Class cls, SEL sel) {
     return found;
 }
 
+// 全局去重集合：QQ 部分类/分类是懒加载的，启动后需要重扫；
+// 这些集合保证同一 Method / 同一个 Cell 类不会被重复包装。
+static NSMutableSet *QQExHookedMethods = nil;
+static NSMutableSet *QQExHookedCellClasses = nil;
+static BOOL QQExDrawerEntryHookInstalled = NO;
+
 #pragma mark - Core: hook every implementation of a BOOL selector
 
 static NSInteger QQExHookBoolSelector(NSString *selName) {
@@ -164,7 +170,6 @@ static NSInteger QQExHookBoolSelector(NSString *selName) {
     Class *classes = (Class *)calloc(classCount, sizeof(Class));
     objc_getClassList(classes, classCount);
 
-    NSMutableSet *seenMethods = [NSMutableSet set];
     NSInteger hooked = 0;
 
     for (unsigned int i = 0; i < classCount; i++) {
@@ -180,15 +185,15 @@ static NSInteger QQExHookBoolSelector(NSString *selName) {
         if (!m) continue;
 
         NSValue *key = [NSValue valueWithPointer:(void *)m];
-        if ([seenMethods containsObject:key]) continue;
-        [seenMethods addObject:key];
+        if ([QQExHookedMethods containsObject:key]) continue;
 
-        char retType[8] = {0};
+        char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
         if (retType[0] != 'c' && retType[0] != 'B') continue; // not BOOL
 
         IMP replacement = QQExFalseIMPForArgCount(method_getNumberOfArguments(m));
         method_setImplementation(m, replacement);
+        [QQExHookedMethods addObject:key];
         hooked++;
         if (QQExFlag(@"VerboseLog")) {
             QQExLog(@"hooked BOOL %@ on %@", selName, NSStringFromClass(cls));
@@ -215,11 +220,13 @@ static BOOL QQExStringMatches(id obj, NSArray *keywords) {
 }
 
 // Data-level filtering: QQ calls this to decide whether a drawer entry shows.
-static void QQExHookDrawerEntryCheck(void) {
+static NSInteger QQExHookDrawerEntryCheck(void) {
+    if (QQExDrawerEntryHookInstalled) return 0;
     NSString *selName = @"checkDrawerEntryShowWithAppid:";
     SEL sel = NSSelectorFromString(selName);
-    if (!sel) return;
+    if (!sel) return 0;
 
+    NSInteger hooked = 0;
     NSArray *appIDs = QQExArray(@"HiddenDrawerAppIDs");
     if (appIDs.count == 0) {
         // Still hook: the config may be edited and the dylib re-injected later.
@@ -228,8 +235,6 @@ static void QQExHookDrawerEntryCheck(void) {
     unsigned int classCount = objc_getClassList(NULL, 0);
     Class *classes = (Class *)calloc(classCount, sizeof(Class));
     objc_getClassList(classes, classCount);
-    NSMutableSet *seen = [NSMutableSet set];
-
     for (unsigned int i = 0; i < classCount; i++) {
         Class cls = classes[i];
         if (QQExIsSystemClass(class_getName(cls))) continue;
@@ -240,10 +245,9 @@ static void QQExHookDrawerEntryCheck(void) {
         }
         if (!m) continue;
         NSValue *key = [NSValue valueWithPointer:(void *)m];
-        if ([seen containsObject:key]) continue;
-        [seen addObject:key];
+        if ([QQExHookedMethods containsObject:key]) continue;
 
-        char retType[8] = {0};
+        char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
         if (retType[0] != 'c' && retType[0] != 'B') continue;
 
@@ -255,9 +259,13 @@ static void QQExHookDrawerEntryCheck(void) {
             return fn(self, sel, appid);
         });
         method_setImplementation(m, replacement);
+        [QQExHookedMethods addObject:key];
+        hooked++;
         QQExLog(@"hooked drawer entry check on %@", NSStringFromClass(cls));
     }
     free(classes);
+    if (hooked > 0) QQExDrawerEntryHookInstalled = YES;
+    return hooked;
 }
 
 // Collect label text recursively so we can hide cells by visible title.
@@ -302,6 +310,8 @@ static void QQExScrubCell(UIView *cell) {
 static void QQExHookDrawerCellClass(NSString *className) {
     Class cls = objc_getClass([className UTF8String]);
     if (!cls) return;
+    if ([QQExHookedCellClasses containsObject:className]) return;
+    [QQExHookedCellClasses addObject:className];
     SEL sel = @selector(layoutSubviews);
     Method own = QQExFindOwnMethod(cls, sel);
     if (!own) {
@@ -325,7 +335,7 @@ static void QQExHookDrawerCellClass(NSString *className) {
 
 #pragma mark - Feature wiring
 
-static void QQExApplyFeatures(void) {
+static NSInteger QQExApplyFeatures(void) {
     NSInteger total = 0;
 
     // 1. Splash / launch ads
@@ -400,7 +410,7 @@ static void QQExApplyFeatures(void) {
     }
 
     // 11. Sidebar items (data + view level)
-    QQExHookDrawerEntryCheck();
+    total += QQExHookDrawerEntryCheck();
     NSArray *cellClasses = @[
         @"DrawerTableViewCell",
         @"DrawerDynamicIconViewCell",
@@ -410,18 +420,44 @@ static void QQExApplyFeatures(void) {
     for (NSString *c in cellClasses) QQExHookDrawerCellClass(c);
 
     QQExLog(@"installed %ld BOOL hooks", (long)total);
+    return total;
+}
+
+#pragma mark - Late rescan
+
+// 部分 QQ 类和分类是运行时才注册的（懒加载 / dlopen）。
+// 在 App 启动完成及延迟时间点重扫，避免漏 hook；全局集合保证不会重复包装。
+static void QQExScheduleLateRescan(void) {
+    void (^rescan)(void) = ^{
+        @autoreleasepool {
+            NSInteger added = QQExApplyFeatures();
+            QQExLog(@"late rescan installed %ld additional hooks", (long)added);
+        }
+    };
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidFinishLaunchingNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) { rescan(); }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), rescan);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), rescan);
 }
 
 #pragma mark - Entry point
 
 __attribute__((constructor)) static void QQExInit(void) {
     @autoreleasepool {
+        QQExHookedMethods = [NSMutableSet set];
+        QQExHookedCellClasses = [NSMutableSet set];
         QQExLog(@"========== QQEx loaded ==========");
         QQExLog(@"bundle: %@  version: %@",
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIdentifier"],
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         @try {
             QQExApplyFeatures();
+            QQExScheduleLateRescan();
             QQExLog(@"initialization complete");
         } @catch (NSException *e) {
             QQExLog(@"FATAL: %@", e);
