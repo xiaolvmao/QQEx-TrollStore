@@ -314,8 +314,11 @@ static void QQExVoidCompleteBlocks(id self, SEL _cmd, ...) {
     for (NSNumber *n in positions) {
         id blk = args[n.intValue];
         if (QQExIsBlockObject(blk)) {
+            // ARC 禁止 id -> 函数指针直接转换，需经 __bridge void * 中转。
+            void *raw = (__bridge void *)blk;
+            void (*call)(id, id, id) = (void (*)(id, id, id))raw;
             @try {
-                ((void (*)(id, id, id))blk)(blk, nil, nil);
+                call(blk, nil, nil);
             } @catch (NSException *e) {
                 QQExLog(@"completion callback failed: %@", e);
             }
