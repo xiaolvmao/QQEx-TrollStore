@@ -46,6 +46,7 @@ def parse_targets(path):
     classes = set(
         re.findall(r'@"((?:Drawer|DecorateDrawer|NewDrawer)[A-Za-z]*)"', src)
     )
+    classes.update(re.findall(r'objc_getClass\("([A-Za-z0-9_]+)"\)', src))
     return sorted(selectors), sorted(classes)
 
 

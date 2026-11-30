@@ -58,6 +58,7 @@ static NSDictionary *QQExDefaultPrefs(void) {
         @"HideDrawerItems":        @YES,
         @"HiddenDrawerKeywords":   @[ @"会员", @"钱包", @"游戏中心", @"看点", @"附近", @"购物" ],
         @"HiddenDrawerAppIDs":     @[],
+        @"AutoCompleteLevelTasks": @NO,
         @"VerboseLog":             @NO,
     };
 }
@@ -77,22 +78,29 @@ static NSString *QQExPrefsPath(void) {
     return p1;
 }
 
+static NSMutableDictionary *QQExPrefsCache = nil;
+
 static NSDictionary *QQExPrefs(void) {
-    static NSDictionary *prefs = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSMutableDictionary *merged = [QQExDefaultPrefs() mutableCopy];
+        QQExPrefsCache = [QQExDefaultPrefs() mutableCopy];
         NSString *path = QQExPrefsPath();
         NSDictionary *fromDisk = [NSDictionary dictionaryWithContentsOfFile:path];
         if (fromDisk) {
-            [merged addEntriesFromDictionary:fromDisk];
+            [QQExPrefsCache addEntriesFromDictionary:fromDisk];
         } else {
-            [merged writeToFile:path atomically:YES];
+            [QQExPrefsCache writeToFile:path atomically:YES];
             QQExLog(@"created default prefs at %@", path);
         }
-        prefs = [merged copy];
     });
-    return prefs;
+    return QQExPrefsCache;
+}
+
+static void QQExSetFlag(NSString *key, BOOL value) {
+    QQExPrefs(); // ensure loaded
+    QQExPrefsCache[key] = @(value);
+    [QQExPrefsCache writeToFile:QQExPrefsPath() atomically:YES];
+    QQExLog(@"set %@ = %@", key, value ? @"YES" : @"NO");
 }
 
 static BOOL QQExFlag(NSString *key) {
@@ -335,6 +343,169 @@ static void QQExHookDrawerCellClass(NSString *className) {
 
 #pragma mark - Feature wiring
 
+#pragma mark - In-app settings entry
+
+static BOOL QQExSettingsEntryInstalled = NO;
+
+static void QQExPresentSettings(id settingsVC) {
+    if (!settingsVC) return;
+    NSArray *defs = @[
+        @{ @"key": @"RemoveSplashAds",        @"title": @"屏蔽开屏/启动广告" },
+        @{ @"key": @"RemoveFeedAds",          @"title": @"屏蔽信息流广告" },
+        @{ @"key": @"RemoveBannerAds",        @"title": @"屏蔽横幅广告" },
+        @{ @"key": @"RemovePopAds",           @"title": @"屏蔽弹窗/遮罩广告" },
+        @{ @"key": @"RemoveUpdateTips",       @"title": @"屏蔽更新提示" },
+        @{ @"key": @"HideDrawerRedDots",      @"title": @"隐藏侧边栏红点" },
+        @{ @"key": @"DisableShakeAd",         @"title": @"关闭摇一摇广告" },
+        @{ @"key": @"HideVipEntries",         @"title": @"隐藏会员营销入口" },
+        @{ @"key": @"DisableAutoUpdateCheck", @"title": @"关闭自动检查更新" },
+        @{ @"key": @"HideGroupTopBanner",     @"title": @"隐藏群聊顶部横幅" },
+        @{ @"key": @"HideDrawerItems",        @"title": @"隐藏指定侧边栏项目" },
+        @{ @"key": @"AutoCompleteLevelTasks", @"title": @"等级任务自动完成(实验)" },
+    ];
+
+    UIAlertController *sheet =
+        [UIAlertController alertControllerWithTitle:@"QQEx 插件设置"
+                                            message:@"开关修改后重启 QQ 生效"
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSDictionary *def in defs) {
+        NSString *key = def[@"key"];
+        BOOL on = QQExFlag(key);
+        NSString *title = [NSString stringWithFormat:@"%@ %@", on ? @"✔" : @"✘", def[@"title"]];
+        UIAlertAction *action = [UIAlertAction actionWithTitle:title
+                                                         style:UIAlertActionStyleDefault
+                                                       handler:^(UIAlertAction *a) {
+            QQExSetFlag(key, !on);
+        }];
+        [sheet addAction:action];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"完成"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    if (sheet.popoverPresentationController) {
+        UIView *source = [settingsVC view];
+        sheet.popoverPresentationController.sourceView = source;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX([source bounds]),
+                                                                   CGRectGetMidY([source bounds]), 1, 1);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            [settingsVC presentViewController:sheet animated:YES completion:nil];
+        } @catch (NSException *e) {
+            QQExLog(@"present settings failed: %@", e);
+        }
+    });
+}
+
+static void QQExHookSettingsEntry(void) {
+    if (QQExSettingsEntryInstalled) return;
+    Class cls = objc_getClass("QQNewSettingsViewController");
+    if (!cls) return;                 // 懒加载时由延迟重扫再试
+    SEL sel = @selector(viewDidLoad);
+    Method own = QQExFindOwnMethod(cls, sel);
+    Method base = class_getInstanceMethod([UIViewController class], sel);
+    IMP original = own ? method_getImplementation(own) : method_getImplementation(base);
+    if (!original) return;
+
+    SEL actionSel = NSSelectorFromString(@"qqex_openSettings");
+    if (!class_getInstanceMethod(cls, actionSel)) {
+        class_addMethod(cls, actionSel,
+                        imp_implementationWithBlock(^(id vc) { QQExPresentSettings(vc); }),
+                        "v@:");
+    }
+
+    IMP replacement = imp_implementationWithBlock(^(id vc) {
+        ((void (*)(id, SEL))original)(vc, sel);
+        @try {
+            UIBarButtonItem *item =
+                [[UIBarButtonItem alloc] initWithTitle:@"QQEx"
+                                                 style:UIBarButtonItemStylePlain
+                                                target:vc
+                                                action:actionSel];
+            UINavigationItem *navItem = [vc navigationItem];
+            NSMutableArray *items = [[navItem rightBarButtonItems] mutableCopy];
+            if (!items) items = [NSMutableArray array];
+            [items addObject:item];
+            [navItem setRightBarButtonItems:items];
+        } @catch (NSException *e) {
+            QQExLog(@"add settings entry failed: %@", e);
+        }
+    });
+
+    if (own) method_setImplementation(own, replacement);
+    else class_addMethod(cls, sel, replacement, "v@:");
+    QQExSettingsEntryInstalled = YES;
+    QQExLog(@"installed settings entry on %@", NSStringFromClass(cls));
+}
+
+#pragma mark - Level task auto completion (experimental, opt-in)
+
+static NSValue *QQExLastTaskVCKey = nil;
+
+static void QQExAutoTapButtonsInView(UIView *view, NSMutableSet *tapped) {
+    if (!view) return;
+    if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)view;
+        NSString *t = [btn titleForState:UIControlStateNormal] ?: @"";
+        if ([t rangeOfString:@"领取"].location != NSNotFound ||
+            [t rangeOfString:@"完成"].location != NSNotFound ||
+            [t rangeOfString:@"去完成"].location != NSNotFound) {
+            NSValue *key = [NSValue valueWithPointer:(__bridge void *)btn];
+            if (![tapped containsObject:key]) {
+                [tapped addObject:key];
+                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
+                QQExLog(@"auto-tapped task button: %@", t);
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) QQExAutoTapButtonsInView(sub, tapped);
+}
+
+static void QQExAutoTryCompleteTaskPage(id vc) {
+    if (!QQExFlag(@"AutoCompleteLevelTasks")) return;
+    NSString *name = NSStringFromClass([vc class]);
+    NSString *title = [vc title] ?: @"";
+    BOOL isLevelPage =
+        ([name rangeOfString:@"Level"].location != NSNotFound) ||
+        ([name rangeOfString:@"Growth"].location != NSNotFound) ||
+        ([title rangeOfString:@"等级"].location != NSNotFound) ||
+        ([title rangeOfString:@"成长"].location != NSNotFound);
+    if (!isLevelPage) return;
+
+    NSValue *key = [NSValue valueWithPointer:(__bridge void *)vc];
+    if ([QQExLastTaskVCKey isEqual:key]) return;   // 同一个页面只安排一次
+    QQExLastTaskVCKey = key;
+
+    NSMutableSet *tapped = [NSMutableSet set];
+    for (int i = 0; i < 4; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.0 + i * 2.0) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            NSUInteger before = tapped.count;
+            @try {
+                QQExAutoTapButtonsInView([vc view], tapped);
+            } @catch (NSException *e) {
+                QQExLog(@"auto task tap failed: %@", e);
+            }
+            QQExLog(@"auto task pass %d tapped %lu", i, (unsigned long)(tapped.count - before));
+        });
+    }
+}
+
+static void QQExHookViewControllerAppearance(void) {
+    Class cls = [UIViewController class];
+    SEL sel = @selector(viewDidAppear:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    IMP original = method_getImplementation(m);
+    if (!original) return;
+    IMP replacement = imp_implementationWithBlock(^(id vc, BOOL animated) {
+        ((void (*)(id, SEL, BOOL))original)(vc, sel, animated);
+        QQExAutoTryCompleteTaskPage(vc);
+    });
+    method_setImplementation(m, replacement);
+    QQExLog(@"installed level-task page automation hook");
+}
+
 static NSInteger QQExApplyFeatures(void) {
     NSInteger total = 0;
 
@@ -419,6 +590,9 @@ static NSInteger QQExApplyFeatures(void) {
     ];
     for (NSString *c in cellClasses) QQExHookDrawerCellClass(c);
 
+    // 12. In-app settings entry (QQ 设置页右上角 QQEx)
+    QQExHookSettingsEntry();
+
     QQExLog(@"installed %ld BOOL hooks", (long)total);
     return total;
 }
@@ -457,6 +631,9 @@ __attribute__((constructor)) static void QQExInit(void) {
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         @try {
             QQExApplyFeatures();
+            if (QQExFlag(@"AutoCompleteLevelTasks")) {
+                QQExHookViewControllerAppearance();
+            }
             QQExScheduleLateRescan();
             QQExLog(@"initialization complete");
         } @catch (NSException *e) {

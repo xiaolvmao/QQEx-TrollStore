@@ -41,6 +41,7 @@
     "DecorateDrawerTableViewCell",
     "DrawerDynamicIconViewCell",
     "DrawerTableViewCell",
-    "NewDrawerButton"
+    "NewDrawerButton",
+    "QQNewSettingsViewController"
   ]
 }
