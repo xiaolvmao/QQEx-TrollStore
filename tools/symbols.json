@@ -1,0 +1,46 @@
+{
+  "_meta": {
+    "app": "QQ",
+    "bundle": "com.tencent.mqq",
+    "version": "9.3.90",
+    "build": "9.3.90.610",
+    "source": "unencrypted __objc_methname / __objc_classname sections"
+  },
+  "selectors": [
+    "canShowAdFlagInForwardFeed:count:",
+    "canShowBanner",
+    "canShowBanner:",
+    "canShowFastCommentBanner",
+    "canShowFullScreenMaskAd:",
+    "canShowGDTSplash",
+    "canShowGdtHotlaunchRealTimeNormalSplashAd",
+    "canShowGdtHotlaunchRealTimeOlympicSplashAd",
+    "canShowGdtHotlaunchSplashAd",
+    "canShowGdtSplashAdAndIsNeedReport:isColdlaunch:",
+    "canShowMaskAd",
+    "canShowMiniAppListViewBanner",
+    "canShowNewBannerView:",
+    "canShowPopAd",
+    "canShowPopBanner:",
+    "canShowSmallHomePushBanner",
+    "canShowSplash",
+    "canShowSplashAd:isReport:isColdLaunch:",
+    "canShowSplashAdAtHotLaunchEnterForeground",
+    "canShowVASVipAddonEntry",
+    "canShowWangZhePlayTogetherBanner",
+    "canShownUpdateTips",
+    "checkDrawerEntryShowWithAppid:",
+    "isAutoCheckUpdate",
+    "isShowAd",
+    "shakeToShow",
+    "shouldShowDrawerHeaderRedPoint",
+    "shouldShowDrawerRedPoint",
+    "shouldShowUpdateTips"
+  ],
+  "classes": [
+    "DecorateDrawerTableViewCell",
+    "DrawerDynamicIconViewCell",
+    "DrawerTableViewCell",
+    "NewDrawerButton"
+  ]
+}

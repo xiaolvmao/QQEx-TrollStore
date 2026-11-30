@@ -1,0 +1,70 @@
+name: Build QQEx.dylib
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FINALPACKAGE: 1
+
+jobs:
+  build:
+    name: Build dylib
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fakeroot xz-utils make python3
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain
+        run: |
+          ls "$THEOS/sdks" | head
+          command -v ldid || true
+
+      - name: Verify hooks against dumped symbols
+        run: python3 tools/verify_hooks.py --strict
+
+      - name: Build package
+        run: |
+          make clean || true
+          make -j2 FINALPACKAGE=1 DEBUG=0
+          ls -la packages/ || true
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          DYLIB=$(find .theos -name 'QQEx.dylib' -type f | head -n 1)
+          if [ -z "$DYLIB" ]; then
+            echo "Build failed: QQEx.dylib not found"
+            find .theos -type f | head -50
+            exit 1
+          fi
+          cp "$DYLIB" out/QQEx.dylib
+          ldid -S out/QQEx.dylib
+          file out/QQEx.dylib
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QQEx.dylib-${{ github.sha }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true

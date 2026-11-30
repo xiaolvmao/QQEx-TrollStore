@@ -1,0 +1,7 @@
+.theos/
+obj/
+output/
+*.deb
+*.dylib
+!control
+.DS_Store
