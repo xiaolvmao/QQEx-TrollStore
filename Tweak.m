@@ -23,7 +23,38 @@
 
 #pragma mark - Logging
 
-static NSString *const QQExLogPath = @"/tmp/qqex_tweak.log";
+// v1.2.4: 日志改为多路径冗余写入。TrollStore 下 /tmp 是 app 私有临时目录，
+// 系统会随时清理且 Filza 里位置不直观，单写 /tmp 经常导致「打开开关后日志为空」。
+static NSString *const QQExLogLegacyPath = @"/tmp/qqex_tweak.log";
+
+static NSString *QQExLogPrimaryPath(void) {
+    static NSString *path = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray *candidates = @[
+            @"/var/mobile/Documents/QQEx/qqex_tweak.log",
+            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/QQEx/qqex_tweak.log"],
+            [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/qqex_tweak.log"],
+        ];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *c in candidates) {
+            NSString *dir = [c stringByDeletingLastPathComponent];
+            if ([fm isWritableFileAtPath:dir] || [fm fileExistsAtPath:c]) {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                path = c;
+                break;
+            }
+        }
+        if (!path) path = QQExLogLegacyPath;
+    });
+    return path;
+}
+
+static NSArray *QQExLogAllPaths(void) {
+    NSMutableArray *a = [NSMutableArray arrayWithObject:QQExLogPrimaryPath()];
+    if (![QQExLogLegacyPath isEqualToString:QQExLogPrimaryPath()]) [a addObject:QQExLogLegacyPath];
+    return a;
+}
 
 static void QQExLog(NSString *fmt, ...) {
     va_list args;
@@ -31,42 +62,63 @@ static void QQExLog(NSString *fmt, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
     NSString *line = [NSString stringWithFormat:@"[QQEx] %@\n", msg];
-    const char *path = [QQExLogPath fileSystemRepresentation];
-    FILE *fp = fopen(path, "a");
-    if (fp) {
-        fputs([line UTF8String], fp);
-        fclose(fp);
+    const char *utf8 = [line UTF8String];
+    for (NSString *p in QQExLogAllPaths()) {
+        FILE *fp = fopen([p fileSystemRepresentation], "a");
+        if (fp) {
+            fputs(utf8, fp);
+            fclose(fp);
+        }
     }
 }
 
-// 每个 selector 最多记录 2 次实际命中，便于判断哪些广告判断被调用、
-// 哪些只是装了 hook 但从未触发。不需要打开 VerboseLog 也会记录。
-static NSMutableSet *QQExLoggedHitSelectors = nil;
-static NSInteger QQExLoggedHitKinds = 0;
+// v1.2.4 性能修复：原实现每次 hook 调用都做 NSString 分配 + @synchronized 全局锁，
+// 空间 feed 的高频 BOOL 判定（每个 cell 多次）会明显掉帧。
+// 改为纯 C 的 SEL 指针数组去重：无对象分配、无锁，只在首次命中时写一次日志。
+#define QQEX_LOG_HIT_SLOTS 256
+static SEL QQExHitSELs[QQEX_LOG_HIT_SLOTS];
+static volatile int QQExHitCount = 0;
+
 static void QQExLogHit(SEL sel, BOOL isVoidHook) {
     if (!sel) return;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ QQExLoggedHitSelectors = [NSMutableSet set]; });
-    NSString *key = [NSString stringWithFormat:@"%@|%@", isVoidHook ? @"v" : @"b", NSStringFromSelector(sel)];
-    @synchronized (QQExLoggedHitSelectors) {
-        if ([QQExLoggedHitSelectors containsObject:key]) return;
-        if (QQExLoggedHitKinds >= 120) return;
-        [QQExLoggedHitSelectors addObject:key];
-        QQExLoggedHitKinds++;
+    int n = __sync_fetch_and_add(&QQExHitCount, 0);
+    for (int i = 0; i < n; i++) {
+        if (QQExHitSELs[i] == sel) return;   // SEL 是全局唯一指针，直接比较即可
     }
+    if (n >= QQEX_LOG_HIT_SLOTS) return;
+    int slot = __sync_fetch_and_add(&QQExHitCount, 1);
+    if (slot >= QQEX_LOG_HIT_SLOTS) return;
+    QQExHitSELs[slot] = sel;
     QQExLog(@"HIT %@ %@", isVoidHook ? @"void" : @"bool", NSStringFromSelector(sel));
 }
 
-// 供设置面板「导出日志」使用；限制大小避免复制出超长文本。
+// 供设置面板「导出日志」使用：合并所有候选路径，限制大小避免复制出超长文本。
 static NSString *QQExLogText(void) {
-    NSData *data = [NSData dataWithContentsOfFile:QQExLogPath];
-    if (!data || data.length == 0) return @"(日志为空)";
-    const NSUInteger maxBytes = 200 * 1024;
-    if (data.length > maxBytes) {
-        data = [data subdataWithRange:NSMakeRange(data.length - maxBytes, maxBytes)];
+    NSMutableString *all = [NSMutableString string];
+    for (NSString *p in QQExLogAllPaths()) {
+        NSData *data = [NSData dataWithContentsOfFile:p];
+        if (!data || data.length == 0) continue;
+        const NSUInteger maxBytes = 120 * 1024;
+        if (data.length > maxBytes) {
+            data = [data subdataWithRange:NSMakeRange(data.length - maxBytes, maxBytes)];
+        }
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (text.length) {
+            [all appendFormat:@"----- %@ -----\n%@\n", p, text];
+        }
     }
-    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    return text.length ? text : @"(日志无法解码)";
+    if (all.length) return all;
+    // 日志真的为空时给出可诊断信息，而不是一个空白字符串。
+    NSMutableString *diag = [NSMutableString stringWithString:@"(日志为空) 候选路径状态:\n"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in QQExLogAllPaths()) {
+        BOOL exists = [fm fileExistsAtPath:p];
+        unsigned long long size = exists ? [[[fm attributesOfItemAtPath:p error:nil] objectForKey:NSFileSize] unsignedLongLongValue] : 0;
+        [diag appendFormat:@"%@ exists=%@ size=%llu writable=%@\n",
+            p, exists ? @"YES" : @"NO", size,
+            [fm isWritableFileAtPath:[p stringByDeletingLastPathComponent]] ? @"YES" : @"NO"];
+    }
+    return diag;
 }
 
 #pragma mark - Preferences
@@ -225,6 +277,66 @@ static IMP QQExFalseIMPForArgCount(unsigned int numberOfArgs) {
 static void QQExVoidNoOp0(id self, SEL _cmd) { (void)self; QQExLogHit(_cmd, YES); }
 static void QQExVoidNoOp(id self, SEL _cmd, ...) { (void)self; QQExLogHit(_cmd, YES); }
 
+// v1.2.4: 带 completion: 的广告请求若直接 no-op，上层会一直等回调，表现为
+// 空间 feed 卡住/转圈。这里记录每个 selector 的 block 参数位置，吞请求时
+// 主动以空结果触发一次 success block，让上层正常结束 loading。
+static NSMutableDictionary *QQExVoidBlockPositions = nil;
+
+static BOOL QQExIsBlockObject(id obj) {
+    if (!obj) return NO;
+    Class cls = object_getClass(obj);
+    const char *name = cls ? class_getName(cls) : "";
+    return name && strstr(name, "Block") != NULL;
+}
+
+static void QQExVoidCompleteBlocks(id self, SEL _cmd, ...) {
+    (void)self;
+    QQExLogHit(_cmd, YES);
+    if (!QQExVoidBlockPositions) return;
+    NSArray *positions = QQExVoidBlockPositions[NSStringFromSelector(_cmd)];
+    if (!positions.count) return;
+
+    int maxIdx = 0;
+    for (NSNumber *n in positions) {
+        int i = n.intValue;
+        if (i > maxIdx) maxIdx = i;
+    }
+    if (maxIdx >= 16) return;
+
+    id args[16] = {0};
+    va_list ap;
+    va_start(ap, _cmd);
+    for (int i = 0; i <= maxIdx; i++) args[i] = va_arg(ap, id);
+    va_end(ap);
+
+    // 只触发第一个 block（通常是 success/completion），传空结果；不触发 fail，
+    // 避免上层误判请求失败后反复重试。
+    for (NSNumber *n in positions) {
+        id blk = args[n.intValue];
+        if (QQExIsBlockObject(blk)) {
+            @try {
+                ((void (*)(id, id, id))blk)(blk, nil, nil);
+            } @catch (NSException *e) {
+                QQExLog(@"completion callback failed: %@", e);
+            }
+            break;
+        }
+    }
+}
+
+// 从方法签名里找出 block 参数（编码为 @?）相对 self/_cmd 的偏移。
+static NSArray *QQExBlockArgumentPositions(Method m) {
+    NSMutableArray *positions = [NSMutableArray array];
+    if (!m) return positions;
+    unsigned int nargs = method_getNumberOfArguments(m);
+    for (unsigned int a = 2; a < nargs && a < 18; a++) {
+        char type[16] = {0};
+        method_getArgumentType(m, a, type, sizeof(type));
+        if (type[0] == '@' && type[1] == '?') [positions addObject:@(a - 2)];
+    }
+    return positions;
+}
+
 #pragma mark - Class filtering
 
 // Avoid touching Apple/system classes even if they happen to share a selector.
@@ -258,139 +370,173 @@ static NSMutableSet *QQExHookedMethods = nil;
 static NSMutableSet *QQExHookedCellClasses = nil;
 static BOOL QQExDrawerEntryHookInstalled = NO;
 
+// v1.2.4 性能修复：QQ 注册了上万个 Objective-C 类。原实现里每个 selector 都要
+// objc_getClassList + 逐类 class_copyMethodList，乘法下来在主线程会造成数秒卡顿，
+// 2s/6s 两次重扫又各来一遍。这里把类列表缓存，一次获取、所有 hook 复用。
+static Class *QQExClassCache = NULL;
+static unsigned int QQExClassCount = 0;
+
+// v1.2.4: 一次性建立 selector -> Method 索引。原实现每个 selector 都对所有类做
+// class_copyMethodList（80 × 上万类 ≈ 百万次 malloc/free），是启动卡顿主因。
+// 索引按 SEL 指针（NSValue）为键，一轮扫描建好，所有 hook 直接查表。
+static NSMutableDictionary *QQExMethodIndex = nil;   // NSValue(SEL) -> NSArray<NSValue(Method)>
+static NSMutableDictionary *QQExMethodOwner = nil;   // NSValue(Method) -> NSString(类名)
+
+static void QQExBuildMethodIndex(void) {
+    QQExMethodIndex = [NSMutableDictionary dictionary];
+    QQExMethodOwner = [NSMutableDictionary dictionary];
+    unsigned int count = QQExClassCount;
+    Class *classes = QQExClassCache;
+    if (!classes) return;
+
+    void (^indexList)(Method *, unsigned int, NSString *) = ^(Method *list, unsigned int mc, NSString *owner) {
+        for (unsigned int j = 0; j < mc; j++) {
+            SEL s = method_getName(list[j]);
+            if (!s) continue;
+            NSValue *selKey = [NSValue valueWithPointer:(void *)s];
+            NSMutableArray *arr = QQExMethodIndex[selKey];
+            if (!arr) {
+                arr = [NSMutableArray array];
+                QQExMethodIndex[selKey] = arr;
+            }
+            NSValue *mKey = [NSValue valueWithPointer:(void *)list[j]];
+            [arr addObject:mKey];
+            QQExMethodOwner[mKey] = owner;
+        }
+    };
+
+    for (unsigned int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        const char *cname = class_getName(cls);
+        if (QQExIsSystemClass(cname)) continue;
+        NSString *owner = [NSString stringWithUTF8String:cname] ?: @"?";
+
+        unsigned int mc = 0;
+        Method *list = class_copyMethodList(cls, &mc);
+        if (list) { indexList(list, mc, owner); free(list); }
+
+        Class meta = object_getClass(cls);
+        if (meta) {
+            mc = 0;
+            list = class_copyMethodList(meta, &mc);
+            if (list) { indexList(list, mc, owner); free(list); }
+        }
+    }
+    QQExLog(@"method index built: %lu selectors", (unsigned long)QQExMethodIndex.count);
+}
+
+static void QQExRefreshClassCache(void) {
+    free(QQExClassCache);
+    QQExClassCache = NULL;
+    QQExClassCount = objc_getClassList(NULL, 0);
+    if (QQExClassCount == 0) return;
+    QQExClassCache = (Class *)calloc(QQExClassCount, sizeof(Class));
+    objc_getClassList(QQExClassCache, QQExClassCount);
+    QQExBuildMethodIndex();
+}
+
+static NSArray *QQExMethodsForSelector(NSString *selName) {
+    SEL sel = NSSelectorFromString(selName);
+    if (!sel) return nil;
+    return QQExMethodIndex[[NSValue valueWithPointer:(void *)sel]];
+}
+
 #pragma mark - Core: hook every implementation of a BOOL selector
 
 static NSInteger QQExHookBoolSelector(NSString *selName) {
-    SEL sel = NSSelectorFromString(selName);
-    if (!sel) return 0;
-
-    unsigned int classCount = objc_getClassList(NULL, 0);
-    if (classCount == 0) return 0;
-    Class *classes = (Class *)calloc(classCount, sizeof(Class));
-    objc_getClassList(classes, classCount);
+    NSArray *methods = QQExMethodsForSelector(selName);
+    if (!methods) return 0;
 
     NSInteger hooked = 0;
-
-    for (unsigned int i = 0; i < classCount; i++) {
-        Class cls = classes[i];
-        if (QQExIsSystemClass(class_getName(cls))) continue;
-
-        Method m = QQExFindOwnMethod(cls, sel);
-        if (!m) {
-            // also inspect the metaclass for class methods
-            Class meta = object_getClass(cls);
-            if (meta) m = QQExFindOwnMethod(meta, sel);
-        }
-        if (!m) continue;
-
-        NSValue *key = [NSValue valueWithPointer:(void *)m];
+    for (NSValue *key in methods) {
         if ([QQExHookedMethods containsObject:key]) continue;
+        Method m = (Method)[key pointerValue];
 
         char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
-        if (retType[0] != 'c' && retType[0] != 'B') continue; // not BOOL
+        if (retType[0] != 'c' && retType[0] != 'B') continue;
 
         IMP replacement = QQExFalseIMPForArgCount(method_getNumberOfArguments(m));
         method_setImplementation(m, replacement);
         [QQExHookedMethods addObject:key];
         hooked++;
         if (QQExFlag(@"VerboseLog")) {
-            QQExLog(@"hooked BOOL %@ on %@", selName, NSStringFromClass(cls));
+            QQExLog(@"hooked BOOL %@ on %@", selName, QQExMethodOwner[key] ?: @"?");
         }
     }
-
     QQExLog(@"hook-bool %@ => %ld", selName, (long)hooked);
-    free(classes);
     return hooked;
 }
 
 // Hook 所有返回 void 的方法实现为无操作（用于广告拉取请求：不发起请求即无广告）。
 static NSInteger QQExHookVoidSelector(NSString *selName) {
-    SEL sel = NSSelectorFromString(selName);
-    if (!sel) return 0;
-
-    unsigned int classCount = objc_getClassList(NULL, 0);
-    if (classCount == 0) return 0;
-    Class *classes = (Class *)calloc(classCount, sizeof(Class));
-    objc_getClassList(classes, classCount);
+    NSArray *methods = QQExMethodsForSelector(selName);
+    if (!methods) return 0;
 
     NSInteger hooked = 0;
-    for (unsigned int i = 0; i < classCount; i++) {
-        Class cls = classes[i];
-        if (QQExIsSystemClass(class_getName(cls))) continue;
-
-        Method m = QQExFindOwnMethod(cls, sel);
-        if (!m) {
-            Class meta = object_getClass(cls);
-            if (meta) m = QQExFindOwnMethod(meta, sel);
-        }
-        if (!m) continue;
-
-        NSValue *key = [NSValue valueWithPointer:(void *)m];
+    for (NSValue *key in methods) {
         if ([QQExHookedMethods containsObject:key]) continue;
+        Method m = (Method)[key pointerValue];
 
         char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
-        if (retType[0] != 'v') continue; // 仅吞掉真正的 void 方法，避免破坏有返回值的调用方
+        if (retType[0] != 'v') continue;
 
-        method_setImplementation(m, (IMP)QQExVoidNoOp);
+        IMP replacement = (IMP)QQExVoidNoOp;
+        NSArray *blockPositions = QQExBlockArgumentPositions(m);
+        if (blockPositions.count) {
+            QQExVoidBlockPositions[selName] = blockPositions;
+            replacement = (IMP)QQExVoidCompleteBlocks;
+        }
+        method_setImplementation(m, replacement);
         [QQExHookedMethods addObject:key];
         hooked++;
         if (QQExFlag(@"VerboseLog")) {
-            QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
+            QQExLog(@"void-hooked %@ on %@", selName, QQExMethodOwner[key] ?: @"?");
         }
     }
     QQExLog(@"hook-void %@ => %ld", selName, (long)hooked);
-    free(classes);
     return hooked;
 }
 
 // 只对类名包含指定关键字的类吞掉 void 方法，避免影响其它业务模块的同名 setter
 // （例如 setAdFeedModel: 在天气等模块也存在，不能全局无差别处理）。
 static NSInteger QQExHookVoidSelectorInClasses(NSString *selName, NSArray *classKeywords) {
-    SEL sel = NSSelectorFromString(selName);
-    if (!sel || classKeywords.count == 0) return 0;
-
-    unsigned int classCount = objc_getClassList(NULL, 0);
-    if (classCount == 0) return 0;
-    Class *classes = (Class *)calloc(classCount, sizeof(Class));
-    objc_getClassList(classes, classCount);
+    NSArray *methods = QQExMethodsForSelector(selName);
+    if (!methods || classKeywords.count == 0) return 0;
 
     NSInteger hooked = 0;
-    for (unsigned int i = 0; i < classCount; i++) {
-        Class cls = classes[i];
-        const char *cname = class_getName(cls);
-        if (QQExIsSystemClass(cname)) continue;
-
+    for (NSValue *key in methods) {
+        NSString *owner = QQExMethodOwner[key];
         BOOL matched = NO;
         for (NSString *kw in classKeywords) {
-            if (strstr(cname, [kw UTF8String]) != NULL) { matched = YES; break; }
+            if ([owner rangeOfString:kw options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                matched = YES;
+                break;
+            }
         }
         if (!matched) continue;
-
-        Method m = QQExFindOwnMethod(cls, sel);
-        if (!m) {
-            Class meta = object_getClass(cls);
-            if (meta) m = QQExFindOwnMethod(meta, sel);
-        }
-        if (!m) continue;
-
-        NSValue *key = [NSValue valueWithPointer:(void *)m];
         if ([QQExHookedMethods containsObject:key]) continue;
+        Method m = (Method)[key pointerValue];
 
         char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
         if (retType[0] != 'v') continue;
 
-        method_setImplementation(m, (IMP)QQExVoidNoOp);
+        IMP replacement = (IMP)QQExVoidNoOp;
+        NSArray *blockPositions = QQExBlockArgumentPositions(m);
+        if (blockPositions.count) {
+            QQExVoidBlockPositions[selName] = blockPositions;
+            replacement = (IMP)QQExVoidCompleteBlocks;
+        }
+        method_setImplementation(m, replacement);
         [QQExHookedMethods addObject:key];
         hooked++;
         if (QQExFlag(@"VerboseLog")) {
-            QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
+            QQExLog(@"void-hooked-class %@ on %@", selName, owner ?: @"?");
         }
     }
     QQExLog(@"hook-void-class %@ => %ld", selName, (long)hooked);
-    free(classes);
     return hooked;
 }
 
@@ -418,24 +564,12 @@ static NSInteger QQExHookDrawerEntryCheck(void) {
 
     NSInteger hooked = 0;
     NSArray *appIDs = QQExArray(@"HiddenDrawerAppIDs");
-    if (appIDs.count == 0) {
-        // Still hook: the config may be edited and the dylib re-injected later.
-    }
+    NSArray *methods = QQExMethodsForSelector(selName);
+    if (!methods) return 0;
 
-    unsigned int classCount = objc_getClassList(NULL, 0);
-    Class *classes = (Class *)calloc(classCount, sizeof(Class));
-    objc_getClassList(classes, classCount);
-    for (unsigned int i = 0; i < classCount; i++) {
-        Class cls = classes[i];
-        if (QQExIsSystemClass(class_getName(cls))) continue;
-        Method m = QQExFindOwnMethod(cls, sel);
-        if (!m) {
-            Class meta = object_getClass(cls);
-            if (meta) m = QQExFindOwnMethod(meta, sel);
-        }
-        if (!m) continue;
-        NSValue *key = [NSValue valueWithPointer:(void *)m];
+    for (NSValue *key in methods) {
         if ([QQExHookedMethods containsObject:key]) continue;
+        Method m = (Method)[key pointerValue];
 
         char retType[32] = {0};
         method_getReturnType(m, retType, sizeof(retType));
@@ -451,9 +585,8 @@ static NSInteger QQExHookDrawerEntryCheck(void) {
         method_setImplementation(m, replacement);
         [QQExHookedMethods addObject:key];
         hooked++;
-        QQExLog(@"hooked drawer entry check on %@", NSStringFromClass(cls));
+        QQExLog(@"hooked drawer entry check on %@", QQExMethodOwner[key] ?: @"?");
     }
-    free(classes);
     if (hooked > 0) QQExDrawerEntryHookInstalled = YES;
     return hooked;
 }
@@ -630,7 +763,10 @@ static void QQExActionSaveLog(id vc) {
 }
 
 static void QQExActionClearLog(id vc) {
-    [@"" writeToFile:QQExLogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *p in QQExLogAllPaths()) {
+        [@"" writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    QQExHitCount = 0;   // 让 HIT 记录也重新开始
     QQExLog(@"log cleared from settings panel");
     QQExShowMessage(vc, @"已清空", @"调试日志已清空，重新开始记录。");
 }
@@ -802,6 +938,7 @@ static void QQExHookSettingsEntry(void) {
 
 static NSInteger QQExApplyFeatures(void) {
     NSInteger total = 0;
+    QQExRefreshClassCache();   // v1.2.4: 每轮只扫描一次类列表，hook 全部复用
 
     // 1. Splash / launch ads
     if (QQExFlag(@"RemoveSplashAds")) {
@@ -966,23 +1103,16 @@ static NSInteger QQExApplyFeatures(void) {
 #pragma mark - Late rescan
 
 // 部分 QQ 类和分类是运行时才注册的（懒加载 / dlopen）。
-// 在 App 启动完成及延迟时间点重扫，避免漏 hook；全局集合保证不会重复包装。
+// v1.2.4: 重扫放到后台低优先级队列、只做一次 2s 延迟；原先主线程 3 次全量扫描
+// 是刷空间卡顿的主要原因之一。hook 写操作本身仍在主线程启动阶段完成。
 static void QQExScheduleLateRescan(void) {
-    void (^rescan)(void) = ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         @autoreleasepool {
             NSInteger added = QQExApplyFeatures();
             QQExLog(@"late rescan installed %ld additional hooks", (long)added);
         }
-    };
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:UIApplicationDidFinishLaunchingNotification
-                    object:nil
-                     queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification *note) { rescan(); }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), rescan);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), rescan);
+    });
 }
 
 #pragma mark - Entry point
@@ -991,7 +1121,8 @@ __attribute__((constructor)) static void QQExInit(void) {
     @autoreleasepool {
         QQExHookedMethods = [NSMutableSet set];
         QQExHookedCellClasses = [NSMutableSet set];
-        QQExLog(@"========== QQEx loaded ==========");
+        QQExVoidBlockPositions = [NSMutableDictionary dictionary];
+        QQExLog(@"========== QQEx loaded v1.2.4 ==========");
         QQExLog(@"bundle: %@  version: %@",
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIdentifier"],
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);

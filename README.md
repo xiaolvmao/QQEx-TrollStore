@@ -54,11 +54,11 @@ QQ **设置**页右上角新增 `QQEx` 按钮，点开是一个 **UISwitch 开�
 
 **诊断 / 日志**分组提供三个按钮（v1.2.3 新增）：
 
-- **复制调试日志到剪贴板**：把最近 200KB 日志复制到剪贴板，同时保存到 `/var/mobile/Documents/QQEx/qqex_tweak.log`；可直接粘贴发给我排查。
+- **复制调试日志到剪贴板**：合并所有日志路径最近 120KB 内容到剪贴板，同时保存到 `/var/mobile/Documents/QQEx/qqex_tweak.log`；可直接粘贴发给我排查。若日志为空会显示各候选路径的存在性/大小/可写状态，便于诊断。
 - **保存调试日志到文件**：仅写入上述路径。
-- **清空调试日志**：清空后重新开始记录。
+- **清空调试日志**：清空全部路径并重置命中记录。
 
-日志文件本身位于 `/tmp/qqex_tweak.log`。日志会记录：每个 Hook 目标的命中数量（0 也记录）、每个 selector 前 2 次实际调用（无需开详细日志）、启动与重扫时间。打开「详细日志」开关还会记录 hook 命中的具体类名。
+日志采用**多路径冗余写入**（v1.2.4）：`/var/mobile/Documents/QQEx/qqex_tweak.log`、`~/Documents/QQEx/qqex_tweak.log`、`~/Library/Preferences/qqex_tweak.log`、`/tmp/qqex_tweak.log`。导出时自动合并。日志会记录：每个 Hook 目标的命中数量（0 也记录）、每个 selector 的实际调用（无需开详细日志）、启动与重扫时间。打开「详细日志」开关还会记录 hook 命中的具体类名。
 
 > 已移除早期实验性的「等级任务自动完成」功能。
 
@@ -66,12 +66,13 @@ QQ **设置**页右上角新增 `QQEx` 按钮，点开是一个 **UISwitch 开�
 
 App Store 版 QQ 主二进制 DRM 加密（`cryptid = 1`），方法体无法静态 dump；但 Objective-C **类名与选择器名**位于未加密的 `__RODATA` 段，可完整读取（本次得到 90,635 个类名、828,243 个选择器名）。
 
-插件采用**运行时选择器扫描**：启动时遍历 runtime 中所有类，对已验证存在的选择器逐一替换实现，无需硬编码「类-方法」映射，对同版本内的小改动更稳健。启动完成及 2s/6s 后各重扫一次，覆盖懒加载类；全局去重集合避免重复包装同一个 Method。
+插件采用**运行时选择器扫描**：启动时遍历 runtime 中所有类**建立一次 selector → Method 索引**（v1.2.4 性能优化，替代原先每个 selector 都全量扫描的上万次 `class_copyMethodList`），对已验证存在的选择器查表替换实现，无需硬编码「类-方法」映射，对同版本内的小改动更稳健。2s 后在**后台低优先级队列**重扫一次覆盖懒加载类；全局去重集合避免重复包装同一个 Method。
 
 所有 Hook 目标选择器/类名均记录在 `tools/symbols.json`，CI 构建前由 `tools/verify_hooks.py --strict` 校验，防止源码与 IPA 符号脱节。`setAdFeedModel:` / `setFirstAdFeed:` 这类同名 setter 只在类名含 `QZ` / `Qzone` 的对象上生效，避免误伤其它业务模块。
 
 ## 更新记录
 
+- **v1.2.4**：修复「日志为空」——日志改为多路径冗余写入、导出合并读取并在空时给出路径诊断。修复「看空间卡顿」——Hook 命中记录改为无锁纯 C 实现（去掉每次调用的 NSString 分配与 `@synchronized`）；方法扫描改为一次建索引、重扫移入后台且只做一次；带 `completion:` 的广告请求被吞掉时主动以空结果回调一次 success block，避免 feed 一直等回调转圈。
 - **v1.2.3**：设置面板新增「诊断 / 日志」分组（一键复制/保存/清空日志），日志增加 Hook 命中数量与每个 selector 的实际调用记录，方便定位残留广告。
 - **v1.2.2**：补拦 QQ 空间好友动态流插广告接口（preload-insert-ad、推荐/按时间/已读好友流）、广告位插入与广告模型绑定，解决“每 2~5 条动态一个广告”。
 - **v1.2.1**：新增 QQ 空间广告开关，拦截详情页/相册/照片墙广告请求与广告 Feed 判定。
@@ -98,7 +99,7 @@ App Store 版 QQ 主二进制 DRM 加密（`cryptid = 1`），方法体无法静
 </dict>
 ```
 
-调试日志：`/tmp/qqex_tweak.log`
+调试日志见上文「多路径冗余写入」，推荐路径 `/var/mobile/Documents/QQEx/qqex_tweak.log`。
 
 ## 安装
 
