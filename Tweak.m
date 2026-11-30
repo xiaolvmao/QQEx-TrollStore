@@ -48,6 +48,7 @@ static NSDictionary *QQExDefaultPrefs(void) {
         // 广告 / 干扰
         @"RemoveSplashAds":        @YES,
         @"RemoveFeedAds":          @YES,
+        @"RemoveQzoneAds":         @YES,
         @"RemoveBannerAds":        @YES,
         @"RemovePopAds":           @YES,
         @"RemoveUpdateTips":       @YES,
@@ -189,6 +190,11 @@ static IMP QQExFalseIMPForArgCount(unsigned int numberOfArgs) {
     }
 }
 
+// void 无操作 IMP：用于「发广告请求」类方法，直接吞掉调用，不拉广告。
+// On arm64 ignoring all args is safe regardless of arity.
+static void QQExVoidNoOp0(id self, SEL _cmd) { (void)self; (void)_cmd; }
+static void QQExVoidNoOp(id self, SEL _cmd, ...) { (void)self; (void)_cmd; }
+
 #pragma mark - Class filtering
 
 // Avoid touching Apple/system classes even if they happen to share a selector.
@@ -263,6 +269,46 @@ static NSInteger QQExHookBoolSelector(NSString *selName) {
         }
     }
 
+    free(classes);
+    return hooked;
+}
+
+// Hook 所有返回 void 的方法实现为无操作（用于广告拉取请求：不发起请求即无广告）。
+static NSInteger QQExHookVoidSelector(NSString *selName) {
+    SEL sel = NSSelectorFromString(selName);
+    if (!sel) return 0;
+
+    unsigned int classCount = objc_getClassList(NULL, 0);
+    if (classCount == 0) return 0;
+    Class *classes = (Class *)calloc(classCount, sizeof(Class));
+    objc_getClassList(classes, classCount);
+
+    NSInteger hooked = 0;
+    for (unsigned int i = 0; i < classCount; i++) {
+        Class cls = classes[i];
+        if (QQExIsSystemClass(class_getName(cls))) continue;
+
+        Method m = QQExFindOwnMethod(cls, sel);
+        if (!m) {
+            Class meta = object_getClass(cls);
+            if (meta) m = QQExFindOwnMethod(meta, sel);
+        }
+        if (!m) continue;
+
+        NSValue *key = [NSValue valueWithPointer:(void *)m];
+        if ([QQExHookedMethods containsObject:key]) continue;
+
+        char retType[32] = {0};
+        method_getReturnType(m, retType, sizeof(retType));
+        if (retType[0] != 'v') continue; // 仅吞掉真正的 void 方法，避免破坏有返回值的调用方
+
+        method_setImplementation(m, (IMP)QQExVoidNoOp);
+        [QQExHookedMethods addObject:key];
+        hooked++;
+        if (QQExFlag(@"VerboseLog")) {
+            QQExLog(@"void-hooked %@ on %@", selName, NSStringFromClass(cls));
+        }
+    }
     free(classes);
     return hooked;
 }
@@ -408,6 +454,7 @@ static NSArray *QQExSettingsGroups(void) {
     NSArray *general = @[
         @{ @"key": @"RemoveSplashAds",        @"title": @"屏蔽开屏 / 启动广告" },
         @{ @"key": @"RemoveFeedAds",          @"title": @"屏蔽信息流广告" },
+        @{ @"key": @"RemoveQzoneAds",         @"title": @"屏蔽 QQ 空间广告" },
         @{ @"key": @"RemoveBannerAds",        @"title": @"屏蔽横幅广告" },
         @{ @"key": @"RemovePopAds",           @"title": @"屏蔽弹窗 / 遮罩广告" },
         @{ @"key": @"RemoveUpdateTips",       @"title": @"屏蔽更新提示" },
@@ -607,10 +654,39 @@ static NSInteger QQExApplyFeatures(void) {
         for (NSString *s in sels) total += QQExHookBoolSelector(s);
     }
 
-    // 2. Feed ads
+    // 2. Feed ads (好友动态)
     if (QQExFlag(@"RemoveFeedAds")) {
         total += QQExHookBoolSelector(@"canShowAdFlagInForwardFeed:count:");
         total += QQExHookBoolSelector(@"isShowAd");
+    }
+
+    // 2b. Qzone 空间广告（独立广告系统：好友动态/详情页/相册/照片墙）
+    if (QQExFlag(@"RemoveQzoneAds")) {
+        // 广告 Feed 判定：让空间信息流不把 feed 当作广告展示
+        NSArray *boolSels = @[
+            @"isQZFeedListNormalAdvTypeFeed",
+            @"isQZFeedListNormalAdShowTypeFeed",
+            @"isQZoneGDTRecommendAdFeed",
+            @"isNeedReloadAdvFeed",
+            @"enablePreloadADFeedPlayer",
+        ];
+        for (NSString *s in boolSels) total += QQExHookBoolSelector(s);
+
+        // 广告拉取请求：吞掉后不向服务端请求广告数据，从源头消除广告位
+        NSArray *voidSels = @[
+            @"sendQZonePreloadGetAdRequestWithQzoneInfo:busiType:success:fail:",
+            @"sendQZoneDetailBottomGetAdRequestWithUnionId:isPrivateFeed:commentAndReplyCount:commentItems:success:fail:",
+            @"sendQZoneDetailCommentGetAdRequestWithUnionId:isPrivateFeed:commentItems:success:fail:",
+            @"sendQZonePhotoAlbumListGetAdRequestWithUin:albumCount:success:fail:",
+            @"sendQZonePhotoDetailGetAdRequestWithUin:albumID:photoCount:hasEnoughSpace:qzAlbumType:success:fail:",
+            @"sendQZonePhotoDetailGetAdRequestWithUin:albumID:photoCount:hasEnoughSpace:success:fail:",
+            @"sendQZonePhotoFeedGetAdRequestWithParam:success:fail:",
+            @"sendQZonePhotoTailGetAdRequestWithDict:success:fail:",
+            @"sendGroupAlbumHomePageBottomGetAdRequestWithGroupId:albumId:feedCount:success:fail:",
+            @"sendGroupFeedsDetailPageBottomGetAdRequestWithGroupId:albumId:visibleCommentAndReplyCount:success:fail:",
+            @"requestAdWithFeedModel:bottomAdCompletion:",
+        ];
+        for (NSString *s in voidSels) total += QQExHookVoidSelector(s);
     }
 
     // 3. Banner ads

@@ -11,7 +11,8 @@ QQ for iOS 优化插件，供 **TrollStore / TrollFools** 注入使用。
 | 开关 | 默认 | 说明 |
 |---|---|---|
 | `RemoveSplashAds` | 开 | 屏蔽开屏/启动广告（GDT、热启动、后台回前台开屏） |
-| `RemoveFeedAds` | 开 | 屏蔽空间/好友动态信息流广告 |
+| `RemoveFeedAds` | 开 | 屏蔽好友动态信息流广告 |
+| `RemoveQzoneAds` | 开 | 屏蔽 QQ 空间广告（好友动态/详情页/相册/照片墙，从拉取源头阻断 + 广告 Feed 判定） |
 | `RemoveBannerAds` | 开 | 屏蔽消息列表、小程序、评论区等顶部横幅广告 |
 | `RemovePopAds` | 开 | 屏蔽弹窗、遮罩、全屏广告 |
 | `RemoveUpdateTips` | 开 | 屏蔽更新提示 |
