@@ -45,22 +45,66 @@ static NSString *const QQExPrefsID = @"com.qqex.plist";
 
 static NSDictionary *QQExDefaultPrefs(void) {
     return @{
+        // 广告 / 干扰
         @"RemoveSplashAds":        @YES,
         @"RemoveFeedAds":          @YES,
         @"RemoveBannerAds":        @YES,
         @"RemovePopAds":           @YES,
         @"RemoveUpdateTips":       @YES,
-        @"HideDrawerRedDots":      @YES,
-        @"DisableShakeAd":         @YES,
-        @"HideVipEntries":         @YES,
         @"DisableAutoUpdateCheck": @YES,
+        @"DisableShakeAd":         @YES,
         @"HideGroupTopBanner":     @YES,
-        @"HideDrawerItems":        @YES,
-        @"HiddenDrawerKeywords":   @[ @"会员", @"钱包", @"游戏中心", @"看点", @"附近", @"购物" ],
+        @"HideVipEntries":         @YES,
+        @"HideDrawerRedDots":      @YES,
+
+        // 侧边栏：营销推广类默认隐藏，实用功能类默认保留（均可单独开关）
+        @"HideDrawer_Member":      @YES,
+        @"HideDrawer_Wallet":      @YES,
+        @"HideDrawer_GameCenter":  @YES,
+        @"HideDrawer_Kandian":     @YES,
+        @"HideDrawer_Nearby":      @YES,
+        @"HideDrawer_Shopping":    @YES,
+        @"HideDrawer_Live":        @YES,
+        @"HideDrawer_Decoration":  @YES,
+        @"HideDrawer_FreeTraffic": @YES,
+        @"HideDrawer_Party":       @YES,
+        @"HideDrawer_Pet":         @YES,
+        @"HideDrawer_Video":       @YES,
+        @"HideDrawer_Channel":     @NO,
+        @"HideDrawer_Album":       @NO,
+        @"HideDrawer_Favorite":    @NO,
+        @"HideDrawer_File":        @NO,
+        @"HideDrawer_Mail":        @NO,
+        @"HideDrawer_SignIn":      @NO,
+
         @"HiddenDrawerAppIDs":     @[],
-        @"AutoCompleteLevelTasks": @NO,
         @"VerboseLog":             @NO,
     };
+}
+
+// 侧边栏完整清单：每项独立开关，keywords 用于在 cell 文本中匹配。
+// 覆盖 QQ 新版抽屉的全部常见入口（依据 IPA 中的 Drawer*Entry 类与字符串）。
+static NSArray *QQExDrawerItemDefinitions(void) {
+    return @[
+        @{ @"key":@"HideDrawer_Member",      @"title":@"会员 / 超级会员",   @"keywords":@[ @"超级会员", @"大会员", @"会员中心", @"会员", @"黄钻", @"钻戒" ] },
+        @{ @"key":@"HideDrawer_Wallet",      @"title":@"钱包",              @"keywords":@[ @"钱包", @"付款码" ] },
+        @{ @"key":@"HideDrawer_GameCenter",  @"title":@"游戏中心 / 小游戏",  @"keywords":@[ @"游戏中心", @"小游戏" ] },
+        @{ @"key":@"HideDrawer_Kandian",     @"title":@"看点",              @"keywords":@[ @"看点", @"买买" ] },
+        @{ @"key":@"HideDrawer_Nearby",      @"title":@"附近",              @"keywords":@[ @"附近" ] },
+        @{ @"key":@"HideDrawer_Shopping",    @"title":@"购物",              @"keywords":@[ @"购物", @"京喜" ] },
+        @{ @"key":@"HideDrawer_Live",        @"title":@"直播",              @"keywords":@[ @"直播" ] },
+        @{ @"key":@"HideDrawer_Decoration",  @"title":@"个性装扮 / 厘米秀",  @"keywords":@[ @"个性装扮", @"装扮", @"厘米秀" ] },
+        @{ @"key":@"HideDrawer_FreeTraffic", @"title":@"免流量 / 王卡",      @"keywords":@[ @"免流量", @"王卡" ] },
+        @{ @"key":@"HideDrawer_Party",       @"title":@"一起派对",          @"keywords":@[ @"派对" ] },
+        @{ @"key":@"HideDrawer_Pet",         @"title":@"宠物 / 云宠",        @"keywords":@[ @"宠物", @"云宠" ] },
+        @{ @"key":@"HideDrawer_Video",       @"title":@"腾讯视频",          @"keywords":@[ @"腾讯视频", @"影视" ] },
+        @{ @"key":@"HideDrawer_Channel",     @"title":@"频道",              @"keywords":@[ @"频道" ] },
+        @{ @"key":@"HideDrawer_Album",       @"title":@"相册",              @"keywords":@[ @"相册" ] },
+        @{ @"key":@"HideDrawer_Favorite",    @"title":@"收藏",              @"keywords":@[ @"收藏" ] },
+        @{ @"key":@"HideDrawer_File",        @"title":@"文件 / 文件助手",    @"keywords":@[ @"文件助手", @"文件", @"微云" ] },
+        @{ @"key":@"HideDrawer_Mail",        @"title":@"邮箱提醒",          @"keywords":@[ @"邮箱" ] },
+        @{ @"key":@"HideDrawer_SignIn",      @"title":@"签到",              @"keywords":@[ @"签到" ] },
+    ];
 }
 
 static NSString *QQExPrefsPath(void) {
@@ -111,6 +155,17 @@ static BOOL QQExFlag(NSString *key) {
 static NSArray *QQExArray(NSString *key) {
     id v = QQExPrefs()[key];
     return [v isKindOfClass:[NSArray class]] ? v : @[];
+}
+
+// 汇总所有已开启「隐藏」的侧边栏项关键词；设置面板改开关后即时生效。
+static NSArray *QQExActiveDrawerKeywords(void) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSDictionary *def in QQExDrawerItemDefinitions()) {
+        if (QQExFlag(def[@"key"])) {
+            [all addObjectsFromArray:def[@"keywords"]];
+        }
+    }
+    return all;
 }
 
 #pragma mark - Generic FALSE IMPs (BOOL-returning methods, any arity)
@@ -294,15 +349,16 @@ static NSString *QQExCollectText(UIView *view, int depth) {
 }
 
 static void QQExScrubCell(UIView *cell) {
-    if (!QQExFlag(@"HideDrawerItems")) return;
-    NSArray *keywords = QQExArray(@"HiddenDrawerKeywords");
-    if (keywords.count == 0) return;
+    NSArray *keywords = QQExActiveDrawerKeywords();
     NSString *text = QQExCollectText(cell, 0);
-    if (QQExStringMatches(text, keywords)) {
-        cell.hidden = YES;
-        cell.alpha = 0.0;
-        cell.userInteractionEnabled = NO;
-        if (QQExFlag(@"VerboseLog")) QQExLog(@"hidden drawer cell: %@", text);
+    if (text.length == 0) return;
+    if (keywords.count > 0 && QQExStringMatches(text, keywords)) {
+        if (!cell.hidden) {
+            cell.hidden = YES;
+            cell.alpha = 0.0;
+            cell.userInteractionEnabled = NO;
+            if (QQExFlag(@"VerboseLog")) QQExLog(@"hidden drawer cell: %@", text);
+        }
     } else {
         // Cells are reused: restore state when the item is not blacklisted.
         if (cell.hidden) {
@@ -343,54 +399,148 @@ static void QQExHookDrawerCellClass(NSString *className) {
 
 #pragma mark - Feature wiring
 
-#pragma mark - In-app settings entry
+#pragma mark - In-app settings entry (UISwitch panel)
 
 static BOOL QQExSettingsEntryInstalled = NO;
 
-static void QQExPresentSettings(id settingsVC) {
-    if (!settingsVC) return;
-    NSArray *defs = @[
-        @{ @"key": @"RemoveSplashAds",        @"title": @"屏蔽开屏/启动广告" },
+// 设置面板的分组数据：广告/干扰 + 侧边栏全部项目。
+static NSArray *QQExSettingsGroups(void) {
+    NSArray *general = @[
+        @{ @"key": @"RemoveSplashAds",        @"title": @"屏蔽开屏 / 启动广告" },
         @{ @"key": @"RemoveFeedAds",          @"title": @"屏蔽信息流广告" },
         @{ @"key": @"RemoveBannerAds",        @"title": @"屏蔽横幅广告" },
-        @{ @"key": @"RemovePopAds",           @"title": @"屏蔽弹窗/遮罩广告" },
+        @{ @"key": @"RemovePopAds",           @"title": @"屏蔽弹窗 / 遮罩广告" },
         @{ @"key": @"RemoveUpdateTips",       @"title": @"屏蔽更新提示" },
-        @{ @"key": @"HideDrawerRedDots",      @"title": @"隐藏侧边栏红点" },
-        @{ @"key": @"DisableShakeAd",         @"title": @"关闭摇一摇广告" },
-        @{ @"key": @"HideVipEntries",         @"title": @"隐藏会员营销入口" },
         @{ @"key": @"DisableAutoUpdateCheck", @"title": @"关闭自动检查更新" },
+        @{ @"key": @"DisableShakeAd",         @"title": @"关闭摇一摇广告" },
         @{ @"key": @"HideGroupTopBanner",     @"title": @"隐藏群聊顶部横幅" },
-        @{ @"key": @"HideDrawerItems",        @"title": @"隐藏指定侧边栏项目" },
-        @{ @"key": @"AutoCompleteLevelTasks", @"title": @"等级任务自动完成(实验)" },
+        @{ @"key": @"HideVipEntries",         @"title": @"隐藏会员营销入口" },
+        @{ @"key": @"HideDrawerRedDots",      @"title": @"隐藏侧边栏红点" },
     ];
 
-    UIAlertController *sheet =
-        [UIAlertController alertControllerWithTitle:@"QQEx 插件设置"
-                                            message:@"开关修改后重启 QQ 生效"
-                                     preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSDictionary *def in defs) {
-        NSString *key = def[@"key"];
-        BOOL on = QQExFlag(key);
-        NSString *title = [NSString stringWithFormat:@"%@ %@", on ? @"✔" : @"✘", def[@"title"]];
-        UIAlertAction *action = [UIAlertAction actionWithTitle:title
-                                                         style:UIAlertActionStyleDefault
-                                                       handler:^(UIAlertAction *a) {
-            QQExSetFlag(key, !on);
-        }];
-        [sheet addAction:action];
+    NSMutableArray *drawerRows = [NSMutableArray array];
+    for (NSDictionary *def in QQExDrawerItemDefinitions()) {
+        [drawerRows addObject:@{ @"key": def[@"key"], @"title": def[@"title"] }];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"完成"
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    if (sheet.popoverPresentationController) {
-        UIView *source = [settingsVC view];
-        sheet.popoverPresentationController.sourceView = source;
-        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX([source bounds]),
-                                                                   CGRectGetMidY([source bounds]), 1, 1);
+
+    return @[
+        @{ @"title": @"广告与干扰", @"rows": general },
+        @{ @"title": @"侧边栏项目（开启=隐藏该项）", @"rows": drawerRows },
+    ];
+}
+
+static NSArray *QQExSettingsFlatRows(void) {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *group in QQExSettingsGroups()) {
+        [rows addObjectsFromArray:group[@"rows"]];
     }
+    return rows;
+}
+
+// 运行时动态创建设置面板类，避免依赖任何外部资源。
+static Class QQExSettingsPanelClass(void) {
+    static Class cls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cls = objc_allocateClassPair([UITableViewController class], "QQExSettingsPanel", 0);
+        if (!cls) return;
+
+        // viewDidLoad
+        class_addMethod(cls, @selector(viewDidLoad), imp_implementationWithBlock(^(id me) {
+            Class superCls = class_getSuperclass(cls);
+            IMP sup = class_getMethodImplementation(superCls, @selector(viewDidLoad));
+            if (sup) ((void (*)(id, SEL))sup)(me, @selector(viewDidLoad));
+            [me setTitle:@"QQEx 插件设置"];
+            UITableView *tv = (UITableView *)[me tableView];
+            [tv setDataSource:me];
+            [tv setDelegate:me];
+            [tv registerClass:[UITableViewCell class] forCellReuseIdentifier:@"QQExSwitchCell"];
+            [me navigationItem].rightBarButtonItem =
+                [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                              target:me
+                                                              action:@selector(qqexDismiss:)];
+        }), "v@:");
+
+        // 关闭：面板由 UINavigationController 承载，从 nav 发起 dismiss
+        class_addMethod(cls, NSSelectorFromString(@"qqexDismiss:"), imp_implementationWithBlock(^(id me, id sender) {
+            UINavigationController *nav = [me navigationController];
+            if (nav) [nav dismissViewControllerAnimated:YES completion:nil];
+            else [(UIViewController *)me dismissViewControllerAnimated:YES completion:nil];
+        }), "v@:@");
+
+        // 开关切换
+        class_addMethod(cls, NSSelectorFromString(@"qqexToggle:"), imp_implementationWithBlock(^(id me, UISwitch *sw) {
+            NSArray *rows = QQExSettingsFlatRows();
+            NSInteger idx = sw.tag;
+            if (idx < 0 || idx >= (NSInteger)rows.count) return;
+            NSString *key = rows[idx][@"key"];
+            QQExSetFlag(key, sw.on);
+        }), "v@:@");
+
+        // 分区数
+        class_addMethod(cls, @selector(numberOfSectionsInTableView:), imp_implementationWithBlock(^NSInteger(id me, UITableView *tv) {
+            return (NSInteger)QQExSettingsGroups().count;
+        }), "q@:@");
+
+        // 每区行数
+        class_addMethod(cls, @selector(tableView:numberOfRowsInSection:), imp_implementationWithBlock(^NSInteger(id me, UITableView *tv, NSInteger section) {
+            NSArray *groups = QQExSettingsGroups();
+            if (section < 0 || section >= (NSInteger)groups.count) return 0;
+            return (NSInteger)[groups[section][@"rows"] count];
+        }), "q@:@q");
+
+        // 分区标题
+        class_addMethod(cls, @selector(tableView:titleForHeaderInSection:), imp_implementationWithBlock(^NSString *(id me, UITableView *tv, NSInteger section) {
+            NSArray *groups = QQExSettingsGroups();
+            if (section < 0 || section >= (NSInteger)groups.count) return nil;
+            return groups[section][@"title"];
+        }), "@@:@q");
+
+        // Cell
+        class_addMethod(cls, @selector(tableView:cellForRowAtIndexPath:), imp_implementationWithBlock(^UITableViewCell *(id me, UITableView *tv, NSIndexPath *ip) {
+            UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"QQExSwitchCell" forIndexPath:ip];
+            NSArray *groups = QQExSettingsGroups();
+            NSInteger flat = 0;
+            for (NSInteger s = 0; s < ip.section; s++) {
+                flat += (NSInteger)[groups[s][@"rows"] count];
+            }
+            flat += ip.row;
+            NSArray *rows = QQExSettingsFlatRows();
+            NSDictionary *row = (flat >= 0 && flat < (NSInteger)rows.count) ? rows[flat] : nil;
+            cell.textLabel.text = row ? row[@"title"] : @"";
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+            UISwitch *sw = (UISwitch *)cell.accessoryView;
+            if (![sw isKindOfClass:[UISwitch class]]) {
+                sw = [[UISwitch alloc] init];
+                [sw addTarget:me action:NSSelectorFromString(@"qqexToggle:") forControlEvents:UIControlEventValueChanged];
+                cell.accessoryView = sw;
+            }
+            sw.tag = flat;
+            [sw setOn:(row ? QQExFlag(row[@"key"]) : NO) animated:NO];
+            return cell;
+        }), "@@:@:@");
+
+        objc_registerClassPair(cls);
+    });
+    return cls;
+}
+
+static void QQExPresentSettings(id settingsVC) {
+    if (!settingsVC) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
-            [settingsVC presentViewController:sheet animated:YES completion:nil];
+            Class panelCls = QQExSettingsPanelClass();
+            if (!panelCls) return;
+            UITableViewController *panel = [[panelCls alloc] initWithStyle:UITableViewStyleGrouped];
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:panel];
+            if (nav.popoverPresentationController) {
+                UIView *source = [settingsVC view];
+                nav.popoverPresentationController.sourceView = source;
+                nav.popoverPresentationController.sourceRect =
+                    CGRectMake(CGRectGetMidX([source bounds]), CGRectGetMidY([source bounds]), 1, 1);
+            }
+            [settingsVC presentViewController:nav animated:YES completion:nil];
         } @catch (NSException *e) {
             QQExLog(@"present settings failed: %@", e);
         }
@@ -436,74 +586,6 @@ static void QQExHookSettingsEntry(void) {
     else class_addMethod(cls, sel, replacement, "v@:");
     QQExSettingsEntryInstalled = YES;
     QQExLog(@"installed settings entry on %@", NSStringFromClass(cls));
-}
-
-#pragma mark - Level task auto completion (experimental, opt-in)
-
-static NSValue *QQExLastTaskVCKey = nil;
-
-static void QQExAutoTapButtonsInView(UIView *view, NSMutableSet *tapped) {
-    if (!view) return;
-    if ([view isKindOfClass:[UIButton class]]) {
-        UIButton *btn = (UIButton *)view;
-        NSString *t = [btn titleForState:UIControlStateNormal] ?: @"";
-        if ([t rangeOfString:@"领取"].location != NSNotFound ||
-            [t rangeOfString:@"完成"].location != NSNotFound ||
-            [t rangeOfString:@"去完成"].location != NSNotFound) {
-            NSValue *key = [NSValue valueWithPointer:(__bridge void *)btn];
-            if (![tapped containsObject:key]) {
-                [tapped addObject:key];
-                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
-                QQExLog(@"auto-tapped task button: %@", t);
-            }
-        }
-    }
-    for (UIView *sub in view.subviews) QQExAutoTapButtonsInView(sub, tapped);
-}
-
-static void QQExAutoTryCompleteTaskPage(id vc) {
-    if (!QQExFlag(@"AutoCompleteLevelTasks")) return;
-    NSString *name = NSStringFromClass([vc class]);
-    NSString *title = [vc title] ?: @"";
-    BOOL isLevelPage =
-        ([name rangeOfString:@"Level"].location != NSNotFound) ||
-        ([name rangeOfString:@"Growth"].location != NSNotFound) ||
-        ([title rangeOfString:@"等级"].location != NSNotFound) ||
-        ([title rangeOfString:@"成长"].location != NSNotFound);
-    if (!isLevelPage) return;
-
-    NSValue *key = [NSValue valueWithPointer:(__bridge void *)vc];
-    if ([QQExLastTaskVCKey isEqual:key]) return;   // 同一个页面只安排一次
-    QQExLastTaskVCKey = key;
-
-    NSMutableSet *tapped = [NSMutableSet set];
-    for (int i = 0; i < 4; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.0 + i * 2.0) * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            NSUInteger before = tapped.count;
-            @try {
-                QQExAutoTapButtonsInView([vc view], tapped);
-            } @catch (NSException *e) {
-                QQExLog(@"auto task tap failed: %@", e);
-            }
-            QQExLog(@"auto task pass %d tapped %lu", i, (unsigned long)(tapped.count - before));
-        });
-    }
-}
-
-static void QQExHookViewControllerAppearance(void) {
-    Class cls = [UIViewController class];
-    SEL sel = @selector(viewDidAppear:);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return;
-    IMP original = method_getImplementation(m);
-    if (!original) return;
-    IMP replacement = imp_implementationWithBlock(^(id vc, BOOL animated) {
-        ((void (*)(id, SEL, BOOL))original)(vc, sel, animated);
-        QQExAutoTryCompleteTaskPage(vc);
-    });
-    method_setImplementation(m, replacement);
-    QQExLog(@"installed level-task page automation hook");
 }
 
 static NSInteger QQExApplyFeatures(void) {
@@ -631,9 +713,6 @@ __attribute__((constructor)) static void QQExInit(void) {
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
         @try {
             QQExApplyFeatures();
-            if (QQExFlag(@"AutoCompleteLevelTasks")) {
-                QQExHookViewControllerAppearance();
-            }
             QQExScheduleLateRescan();
             QQExLog(@"initialization complete");
         } @catch (NSException *e) {

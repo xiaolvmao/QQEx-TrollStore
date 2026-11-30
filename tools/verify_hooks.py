@@ -41,8 +41,9 @@ def parse_targets(path):
         s for s in strings
         if re.match(r"^(can|is|should|check|shake)", s)
     )
-    # 排除配置键/日志字符串等误报
+    # 排除配置键/日志字符串/动态面板自定义方法等误报
     selectors.discard("VerboseLog")
+    selectors = {s for s in selectors if not s.startswith("qqex")}
     classes = set(
         re.findall(r'@"((?:Drawer|DecorateDrawer|NewDrawer)[A-Za-z]*)"', src)
     )

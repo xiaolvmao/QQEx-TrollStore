@@ -20,20 +20,38 @@ QQ for iOS 优化插件，供 **TrollStore / TrollFools** 注入使用。
 | `HideVipEntries` | 开 | 隐藏会员营销入口 |
 | `HideGroupTopBanner` | 开 | 隐藏群聊顶部横幅 |
 | `DisableAutoUpdateCheck` | 开 | 关闭自动检查更新 |
-| `HideDrawerItems` | 开 | 按关键词隐藏侧边栏项目 |
-| `HiddenDrawerKeywords` | 见下 | 要隐藏的侧边栏标题关键词 |
 | `HiddenDrawerAppIDs` | 空 | 要隐藏的侧边栏 appid（包含匹配） |
-| `AutoCompleteLevelTasks` | 关 | 实验：等级/成长任务页自动点击「完成 / 领取 / 去完成」按钮 |
 
-### 设置入口
+### 侧边栏项目（每项独立开关，开启=隐藏）
 
-QQ **设置**页右上角新增 `QQEx` 按钮，点开即可逐项开关上述功能（修改后重启 QQ 生效）。
+| 开关 | 默认 | 隐藏项 |
+|---|---|---|
+| `HideDrawer_Member` | 开 | 会员 / 超级会员 / 大会员 / 黄钻 |
+| `HideDrawer_Wallet` | 开 | 钱包 |
+| `HideDrawer_GameCenter` | 开 | 游戏中心 / 小游戏 |
+| `HideDrawer_Kandian` | 开 | 看点 |
+| `HideDrawer_Nearby` | 开 | 附近 |
+| `HideDrawer_Shopping` | 开 | 购物 / 京喜 |
+| `HideDrawer_Live` | 开 | 直播 |
+| `HideDrawer_Decoration` | 开 | 个性装扮 / 厘米秀 |
+| `HideDrawer_FreeTraffic` | 开 | 免流量 / 王卡 |
+| `HideDrawer_Party` | 开 | 一起派对 |
+| `HideDrawer_Pet` | 开 | 宠物 / 云宠 |
+| `HideDrawer_Video` | 开 | 腾讯视频 / 影视 |
+| `HideDrawer_Channel` | 关 | 频道 |
+| `HideDrawer_Album` | 关 | 相册 |
+| `HideDrawer_Favorite` | 关 | 收藏 |
+| `HideDrawer_File` | 关 | 文件 / 文件助手 / 微云 |
+| `HideDrawer_Mail` | 关 | 邮箱提醒 |
+| `HideDrawer_SignIn` | 关 | 签到 |
 
-### 等级任务自动完成
+营销推广类默认隐藏，实用功能类默认保留；全部可在设置面板中单独开关。
 
-默认关闭。开启后，在进入名称/标题含 `Level` / `Growth` / `等级` / `成长` 的页面时，自动扫描页面内按钮并点击「完成 / 领取 / 去完成」，每个页面最多 4 轮（每 2 秒一次）。
+### 设置入口（UISwitch 开关面板）
 
-注意：这是**实验性 UI 自动化**，不修改任务数据、不伪造请求。若任务要求真实浏览/互动，客户端仍需要完成对应行为；实际效果以服务端校验为准。
+QQ **设置**页右上角新增 `QQEx` 按钮，点开是一个 **UISwitch 开关列表**（分组：广告与干扰 / 侧边栏项目），点开关即时写入配置。侧边栏类的开关**即时生效**（不重启也生效）；广告类 hook 需**重启 QQ 生效**。
+
+> 已移除早期实验性的「等级任务自动完成」功能。
 
 ## 原理
 
@@ -51,17 +69,13 @@ App Store 版 QQ 主二进制 DRM 加密（`cryptid = 1`），方法体无法静
 /var/mobile/Library/Preferences/com.qqex.plist
 ```
 
-修改后重启 QQ 生效。示例：
+广告类修改后重启 QQ 生效；侧边栏开关即时生效。示例：
 
 ```xml
 <dict>
     <key>RemoveSplashAds</key><true/>
-    <key>HiddenDrawerKeywords</key>
-    <array>
-        <string>会员</string>
-        <string>钱包</string>
-        <string>游戏中心</string>
-    </array>
+    <key>HideDrawer_Member</key><true/>
+    <key>HideDrawer_Wallet</key><false/>
     <key>VerboseLog</key><false/>
 </dict>
 ```
@@ -92,7 +106,6 @@ make
 
 - 侧边栏项目通过隐藏视图实现，列表项占位高度可能仍存在（后续版本考虑数据源层过滤）。
 - 设置入口依赖 `QQNewSettingsViewController`；若 QQ 改版更换设置页类名，入口会消失，可在 plist 中继续配置。
-- 等级任务自动完成仅点击页面内可见的「完成 / 领取 / 去完成」按钮，无法代替需要真实浏览、互动或付费的任务。
 - 仅针对 QQ 9.3.90 验证；大版本更新后需重新分析符号并运行 `verify_hooks.py`。
 
 ## 免责声明
