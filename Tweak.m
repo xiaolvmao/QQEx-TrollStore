@@ -660,6 +660,51 @@ static void QQExHookDrawerCellClass(NSString *className) {
     QQExLog(@"installed drawer cell filter on %@", className);
 }
 
+#pragma mark - v1.2.5: hide pure-ad feed cells / views
+
+static NSMutableSet *QQExHookedAdCellClasses = nil;
+
+// 广告 cell / 广告容器 view 是纯广告展示，直接隐藏即可。
+// 用 layoutSubviews 兜底：无论数据是随列表下发还是运行时插入，最终都会走这里。
+static void QQExHideAdCell(UIView *cell) {
+    if (!cell) return;
+    if (!cell.hidden) {
+        cell.hidden = YES;
+        cell.alpha = 0.0;
+        cell.userInteractionEnabled = NO;
+    }
+}
+
+static void QQExHookAdCellClass(NSString *className) {
+    if (!QQExFlag(@"RemoveQzoneAds")) return;
+    Class cls = objc_getClass([className UTF8String]);
+    if (!cls) {
+        if (QQExFlag(@"VerboseLog")) QQExLog(@"ad-cell class not found: %@", className);
+        return;
+    }
+    if ([QQExHookedAdCellClasses containsObject:className]) return;
+    [QQExHookedAdCellClasses addObject:className];
+    SEL sel = @selector(layoutSubviews);
+    Method own = QQExFindOwnMethod(cls, sel);
+    if (!own) {
+        Method inherited = class_getInstanceMethod(cls, sel);
+        IMP superImp = inherited ? method_getImplementation(inherited) : NULL;
+        IMP newImp = imp_implementationWithBlock(^(id cell) {
+            if (superImp) ((void (*)(id, SEL))superImp)(cell, sel);
+            QQExHideAdCell(cell);
+        });
+        class_addMethod(cls, sel, newImp, "v@:");
+    } else {
+        IMP original = method_getImplementation(own);
+        IMP newImp = imp_implementationWithBlock(^(id cell) {
+            ((void (*)(id, SEL))original)(cell, sel);
+            QQExHideAdCell(cell);
+        });
+        method_setImplementation(own, newImp);
+    }
+    QQExLog(@"installed ad-cell filter on %@", className);
+}
+
 #pragma mark - Feature wiring
 
 #pragma mark - In-app settings entry (UISwitch panel)
@@ -1028,12 +1073,56 @@ static NSInteger QQExApplyFeatures(void) {
             @"handlePhotoFeedAdInsertWithIndex:adInfo:extInfoDict:requestCount:",
             @"layout_QzoneFeedCellAdvContainerAttach:info:param:",
         ]];
+
+        // v1.2.5 核心：真机日志显示上面所有 sendQZone*GetAdRequest 都是 0 HIT，
+        // 说明好友动态流广告是随列表一起下发的，由「数据源插入」方法混排进去。
+        [voidSels addObjectsFromArray:@[
+            @"insertAdItem:atPosition:intoDataSource:usingWeightMap:",
+            @"insertAdItem:afterResID:inDataSource:",
+            @"feedsNeededInsertArrAddFeed:",
+            @"feedsNeededInsertArrRemoveFeed:",
+            @"appendCommonRowsAndFinalizeWithAdInfo:picked:maxRowCount:excludeWechatGameLabelsInTags:",
+            @"createAdvertiseModelWithStFeed:from:feedModel:",
+            @"recordDiscardedAdAidsFromStFeeds:",
+            @"adDisplayedFeedTypesFromModels:",
+            @"appendDisplayedFeedTypes:",
+            @"insertDisplayedFeedTypesAtHead:",
+            @"handleFeedsPersonalAdv:feedModel:cell:param:",
+            @"parseAndSetAdFeedModel:",
+        ]];
         for (NSString *s in voidSels) total += QQExHookVoidSelector(s);
 
         // 同名 setter 只在 QZone 类上生效，防止误伤其它模块的广告模型绑定。
         NSArray *qzClassKeywords = @[ @"QZ", @"Qzone", @"QZone" ];
         total += QQExHookVoidSelectorInClasses(@"setAdFeedModel:", qzClassKeywords);
         total += QQExHookVoidSelectorInClasses(@"setFirstAdFeed:", qzClassKeywords);
+        total += QQExHookVoidSelectorInClasses(@"setAdFeed:", qzClassKeywords);
+        total += QQExHookVoidSelectorInClasses(@"setAdvFeed:", qzClassKeywords);
+        total += QQExHookVoidSelectorInClasses(@"setBottomAdFeed:", qzClassKeywords);
+        total += QQExHookVoidSelectorInClasses(@"setSecondAdFeed:", qzClassKeywords);
+
+        // v1.2.5 兜底：广告判定返回 NO（这些是「是不是广告 feed」判定，返回 NO 会让
+        // 上层把广告 feed 当普通数据跳过展示，不同于拉取请求，风险可控）。
+        NSArray *feedAdBoolSels = @[
+            @"isADFeed", @"isAdFeed", @"isAdvFeed",
+            @"isFirstAdFeed", @"isDetailAdFeed", @"isContractAdFeed",
+            @"isTianshuAdvFeed", @"isTianshuAdvFeedModel", @"isGDTVideoTopAdvFeed",
+            @"isPublicAdFeed", @"isPassiveAdvFeed", @"isAppAdvFeed",
+            @"isShouldShowRecommendAd", @"isSingleAdvType",
+        ];
+        for (NSString *s in feedAdBoolSels) total += QQExHookBoolSelector(s);
+
+        // v1.2.5 渲染层兜底：把好友动态流里的纯广告 cell / 广告容器直接隐藏。
+        NSArray *adCellClasses = @[
+            @"QZJFeedsCellActiveAdv", @"QZJFeedsCellAdvContainerAttach",
+            @"QZJFeedsCellCornerAdv", @"QZJFeedsCellQbossPsvAdv",
+            @"QzoneFeedCellAdvContainerAttach", @"QzoneFeedCellCornerAdv",
+            @"QzoneFeedCellGdtAdLR", @"QzoneFeedCellQBossPsvAdv",
+            @"QZGDTCarouselAdCell", @"QZGDTGalleryAdlCell",
+            @"QZGDTSinglePictureFeed", @"QZGDTVideoFeed", @"QZGDTInteractionFeed",
+            @"QZoneAdFeedModel", @"QZoneAdFeedModelManager",
+        ];
+        for (NSString *c in adCellClasses) QQExHookAdCellClass(c);
     }
 
     // 3. Banner ads
@@ -1124,8 +1213,9 @@ __attribute__((constructor)) static void QQExInit(void) {
     @autoreleasepool {
         QQExHookedMethods = [NSMutableSet set];
         QQExHookedCellClasses = [NSMutableSet set];
+        QQExHookedAdCellClasses = [NSMutableSet set];
         QQExVoidBlockPositions = [NSMutableDictionary dictionary];
-        QQExLog(@"========== QQEx loaded v1.2.4 ==========");
+        QQExLog(@"========== QQEx loaded v1.2.5 ==========");
         QQExLog(@"bundle: %@  version: %@",
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIdentifier"],
                 [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);

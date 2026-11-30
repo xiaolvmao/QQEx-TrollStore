@@ -72,6 +72,7 @@ App Store 版 QQ 主二进制 DRM 加密（`cryptid = 1`），方法体无法静
 
 ## 更新记录
 
+- **v1.2.5**：按真机日志重新定位好友动态流广告——日志证明所有 `sendQZone*GetAdRequest` 都是 0 HIT，广告是随好友动态列表下发的。新增三层拦截：① 数据源插入层 no-op（`insertAdItem:atPosition:intoDataSource:usingWeightMap:` 等 12 个）；② 广告 feed 判定返回 NO（`isADFeed` / `isAdFeed` / `isTianshuAdvFeed` 等 14 个）；③ 渲染层把广告 cell / 广告容器直接隐藏（`QZJFeedsCellActiveAdv`、`QZJFeedsCellAdvContainerAttach` 等 15 类）。另补 `setAdFeed:` / `setAdvFeed:` / `setBottomAdFeed:` / `setSecondAdFeed:` 四个 QZone setter 拦截。
 - **v1.2.4**：修复「日志为空」——日志改为多路径冗余写入、导出合并读取并在空时给出路径诊断。修复「看空间卡顿」——Hook 命中记录改为无锁纯 C 实现（去掉每次调用的 NSString 分配与 `@synchronized`）；方法扫描改为一次建索引、重扫移入后台且只做一次；带 `completion:` 的广告请求被吞掉时主动以空结果回调一次 success block，避免 feed 一直等回调转圈。
 - **v1.2.3**：设置面板新增「诊断 / 日志」分组（一键复制/保存/清空日志），日志增加 Hook 命中数量与每个 selector 的实际调用记录，方便定位残留广告。
 - **v1.2.2**：补拦 QQ 空间好友动态流插广告接口（preload-insert-ad、推荐/按时间/已读好友流）、广告位插入与广告模型绑定，解决“每 2~5 条动态一个广告”。
