@@ -8,7 +8,7 @@ include $(THEOS)/makefiles/common.mk
 
 LIBRARY_NAME = QQEx
 QQEx_FILES = Tweak.m
-QQEx_CFLAGS = -fobjc-arc -Wno-undeclared-selector -Wno-unused-parameter -Wno-unused-function
+QQEx_CFLAGS = -fobjc-arc -Wno-error -Wno-undeclared-selector -Wno-unused-parameter -Wno-unused-function -Wno-enum-conversion
 QQEx_FRAMEWORKS = Foundation UIKit
 
 include $(THEOS_MAKE_PATH)/library.mk

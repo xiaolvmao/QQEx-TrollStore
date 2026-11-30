@@ -532,7 +532,8 @@ static void QQExPresentSettings(id settingsVC) {
         @try {
             Class panelCls = QQExSettingsPanelClass();
             if (!panelCls) return;
-            UITableViewController *panel = [[panelCls alloc] initWithStyle:UITableViewStyleGrouped];
+            UITableViewController *panel =
+                [(UITableViewController *)[panelCls alloc] initWithStyle:UITableViewStyleGrouped];
             UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:panel];
             if (nav.popoverPresentationController) {
                 UIView *source = [settingsVC view];
